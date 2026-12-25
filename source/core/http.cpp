@@ -51,6 +51,8 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     curl_easy_reset(c);  // conserve les connexions ouvertes
     char err[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    // Chaque connexion chiffrée gardée ouverte coûte plusieurs centaines de Ko.
+    curl_easy_setopt(c, CURLOPT_MAXCONNECTS, 2L);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);

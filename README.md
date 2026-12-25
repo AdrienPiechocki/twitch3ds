@@ -41,6 +41,7 @@ d'époque n'est pas rejoué.
 | Croix gauche / droite | | VOD : -30 s / +30 s |
 | L / R | | VOD : -5 min / +5 min |
 | START | quitter | quitter |
+| SELECT | compteur de mémoire | compteur de mémoire |
 
 Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 

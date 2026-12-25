@@ -20,6 +20,10 @@
 
 extern "C" {
 u32 __stacksize__ = 128 * 1024;
+// Par défaut libctru réserve près de la moitié de la mémoire à la mémoire
+// « linéaire » (GPU, son), dont nous n'utilisons qu'environ 2 Mo. Le décodeur
+// et les connexions chiffrées, eux, ont besoin de mémoire ordinaire.
+u32 __ctru_linear_heap_size = 6 * 1024 * 1024;
 }
 
 // --- Placement des fils de FFmpeg ------------------------------------------
@@ -293,6 +297,7 @@ struct App {
     twitch::Channel channel;
     // Rediffusions : liste d'une chaîne, puis lecture.
     bool vodList = false, vodMode = false, paused = false;
+    bool showMemory = false;
     std::vector<twitch::Vod> vods;
     twitch::Vod vod;
     double seekTo = -1, seekAt = 0;  // déplacement demandé, appliqué après une courte pause
@@ -622,6 +627,7 @@ struct App {
 
     void keys(u32 down) {
         if (down & KEY_START) quit = true;
+        if (down & KEY_SELECT) showMemory = !showMemory;
         if (watching) {
             if (down & KEY_B) back();
             else if (down & KEY_X) toggleAudio();
@@ -666,7 +672,31 @@ struct App {
     }
 
     // --- Affichage ---------------------------------------------------------
+    // Affiché avec SELECT, et d'office quand la mémoire vient à manquer.
+    void drawMemory() {
+        static double next = 0;
+        static unsigned used = 0, total = 0, low = 0;
+        if (now() >= next) {
+            next = now() + 0.5;
+            struct mallinfo m = mallinfo();
+            total = envGetHeapSize() / 1024;
+            used = unsigned(m.uordblks) / 1024;
+            if (!low || total - used < low) low = total - used;
+        }
+        if (!showMemory && total - used > 3 * 1024) return;
+        char line[128];
+        snprintf(line, sizeof line, "Memoire : %u / %u Ko (libre mini %u) - lineaire libre %lu Ko", used, total, low,
+                 (unsigned long)(linearSpaceFree() / 1024));
+        box(0, 0, 400, 18, 0x000000);
+        text(line, 4, 2, 0.42f, total - used > 3 * 1024 ? kWhite : 0xff6b6b);
+    }
+
     void drawTop() {
+        drawScreen();
+        drawMemory();
+    }
+
+    void drawScreen() {
         if (!watching) {
             text("Twitch3DS", 130, 90, 1.1f, kAccent);
             std::string who = session.loggedIn() ? "Connecté : " + session.login : "Non connecté";
