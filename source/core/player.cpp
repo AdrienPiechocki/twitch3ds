@@ -132,17 +132,29 @@ double Player::primaryBuffered() {
     return seconds(audioOnly_ ? audioPackets_ : videoPackets_);
 }
 
+// Un transfert figé est repris là où il s'est arrêté plutôt que recommencé.
 http::Response Player::download(http::Client& client, const std::string& url) {
     // Avant le premier segment, l'écran montre la progression.
     if (!segments_) {
         setStatus("Segment vidéo...");
         downloading_ = &client;
     }
-    http::Response r = client.request(url, {}, "", &quit_);
+    std::string data;
+    http::Response r;
+    for (int attempt = 0; attempt < 4 && !quit_; attempt++) {
+        std::vector<std::string> headers;
+        if (!data.empty()) headers.push_back("Range: bytes=" + std::to_string(data.size()) + "-");
+        r = client.request(url, headers, "", &quit_, 5);
+        logf("segment : http %ld, +%u Ko en %d ms (dns %d, tcp %d, tls %d) %s", r.status,
+             unsigned(r.body.size() / 1024), r.totalMs, r.dnsMs, r.tcpMs, r.connectMs, r.error.c_str());
+        if (r.totalMs > 0 && !r.body.empty()) rate_ = int(r.body.size() / 1.024 / r.totalMs);
+        if (r.status == 206) data += r.body;
+        else if (r.status == 200) data = r.body;  // reprise refusée : tout est renvoyé
+        else if (r.status != 0) break;            // refus du serveur
+        if (r.ok()) break;
+    }
     downloading_ = nullptr;
-    logf("segment : http %ld, %u Ko en %d ms (connexion %d ms) %s", r.status, unsigned(r.body.size() / 1024),
-         r.totalMs, r.connectMs, r.error.c_str());
-    if (r.totalMs > 0) rate_ = int(r.body.size() / 1.024 / r.totalMs);
+    if (r.ok()) r.body = std::move(data);
     return r;
 }
 
@@ -215,8 +227,8 @@ void Player::network() {
         }
         if (ended) { ended_ = true; return; }
         idle = got ? 0 : idle + 1;
-        if (idle > 30) { setStatus("Le stream est terminé", true); ended_ = true; return; }
-        for (int i = 0; i < 10 && !quit_; i++) sleepMs(100);
+        if (idle > 20) { setStatus("Le stream est terminé", true); ended_ = true; return; }
+        for (int i = 0; i < 20 && !quit_; i++) sleepMs(100);
     }
 }
 

@@ -22,11 +22,13 @@ public:
     void stop();
     bool request(const std::string& id);  // false : file pleine, redemander plus tard
     bool next(EmoteImage& out);
+    // Suspend les téléchargements (la vidéo passe avant).
+    void pause(bool on) { paused_ = on; }
 private:
     void run();
     Worker worker_;
     Mutex mutex_;
-    std::atomic<bool> quit_{false};
+    std::atomic<bool> quit_{false}, paused_{false};
     std::deque<std::string> wanted_;
     std::deque<EmoteImage> ready_;
 };

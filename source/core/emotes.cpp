@@ -65,7 +65,7 @@ void EmoteLoader::run() {
         std::string id;
         {
             Lock lock(mutex_);
-            if (!wanted_.empty() && ready_.size() < 8) {
+            if (!paused_ && !wanted_.empty() && ready_.size() < 8) {
                 id = wanted_.front();
                 wanted_.pop_front();
             }

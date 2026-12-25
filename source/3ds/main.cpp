@@ -390,6 +390,8 @@ struct App {
     // Rediffusions : liste d'une chaîne, puis lecture.
     bool vodList = false, vodMode = false, paused = false;
     bool showMemory = false;
+    double chatAt = 0;  // tchat lancé une fois la vidéo partie (ou à cette heure au plus tard)
+    int cpuLimit = 30;
     std::vector<twitch::Vod> vods;
     twitch::Vod vod;
     double seekTo = -1, seekAt = 0;  // déplacement demandé, appliqué après une courte pause
@@ -499,18 +501,37 @@ struct App {
         vodMode = paused = gPaused = false;
         chat.clear();
         chatScroll = 0;
-        gChat.start(c.login, session.login, session.access);
+        chatAt = now() + 25;
         play();
+        addChat({"", "Le tchat démarre avec la vidéo...", 0, {}});
     }
 
     void watchVod(const twitch::Vod& v) {
         vod = v;
         watching = vodMode = true;
+        chatAt = 0;
         paused = gPaused = false;
         play();
     }
 
+    // Le second cœur fait aussi tourner le réseau de la console : le décodeur ne
+    // doit en prendre une grande part que pendant la lecture, et jamais tout.
+    void balance() {
+        bool playing = watching && gPlayer.running() && gPlayer.ready();
+        int want = playing && !audioOnly ? 65 : 30;
+        if (want != cpuLimit) {
+            cpuLimit = want;
+            APT_SetAppCpuTimeLimit(want);
+        }
+        gEmotes.loader.pause(watching && !playing && !gPlayer.failed() && !gPlayer.ended() && chatAt > 0);
+        if (chatAt > 0 && watching && (playing || gPlayer.failed() || now() > chatAt)) {
+            chatAt = 0;
+            gChat.start(channel.login, session.login, session.access);
+        }
+    }
+
     void back() {
+        chatAt = 0;
         gChat.stop();
         gPlayer.stop();
         resetAudio();
@@ -534,6 +555,7 @@ struct App {
     void restart() { play(vodMode ? position() : 0); }
 
     void write() {
+        if (chatAt > 0) return;
         if (!gChat.canSend()) {
             addChat({"", "Connectez-vous (onglet Compte) pour écrire", 0, {}});
             return;
@@ -791,6 +813,7 @@ struct App {
             if (!watching && !loggingIn && !vodList) show(tab);
         }
         pollLogin();
+        balance();
         if (!watching) return;
         if (seekTo >= 0 && now() >= seekAt) play(seekTo);
         std::vector<ChatLine> lines;
@@ -1012,7 +1035,7 @@ int main() {
     u32* soc = static_cast<u32*>(memalign(0x1000, kSocSize));
     bool network = soc && R_SUCCEEDED(socInit(soc, kSocSize));
     sslcInit(0);  // source d'aléa de mbedTLS
-    APT_SetAppCpuTimeLimit(80);
+    APT_SetAppCpuTimeLimit(30);
     http::init("romfs:/cacert.pem");
     av_log_set_level(AV_LOG_QUIET);
 

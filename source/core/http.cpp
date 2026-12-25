@@ -19,7 +19,7 @@ size_t onData(char* p, size_t size, size_t n, void* user) {
 #ifdef __3DS__
 // La fenêtre de réception par défaut de la console limite le débit.
 int onSocket(void*, curl_socket_t fd, curlsocktype) {
-    int size = 64 * 1024;
+    int size = 32 * 1024;  // valeur éprouvée par les lecteurs vidéo sur 3DS
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
     return CURL_SOCKOPT_OK;
 }
@@ -63,7 +63,7 @@ Client::~Client() {
 }
 
 Response Client::request(const std::string& url, const std::vector<std::string>& headers,
-                         const std::string& post, const std::atomic<bool>* cancel) {
+                         const std::string& post, const std::atomic<bool>* cancel, int stallSeconds) {
     Response res;
     CURL* c = curl_;
     if (!c) { res.error = "Mémoire insuffisante"; return res; }
@@ -79,7 +79,7 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     curl_easy_setopt(c, CURLOPT_USERAGENT, "Twitch3DS/1.0");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 64L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 15L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, long(stallSeconds));
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 32 * 1024L);
     curl_easy_setopt(c, CURLOPT_ERRORBUFFER, err);
@@ -105,6 +105,11 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     curl_easy_getinfo(c, CURLINFO_APPCONNECT_TIME_T, &connect);
     res.totalMs = int(total / 1000);
     res.connectMs = int(connect / 1000);
+    curl_off_t dns = 0, tcp = 0;
+    curl_easy_getinfo(c, CURLINFO_NAMELOOKUP_TIME_T, &dns);
+    curl_easy_getinfo(c, CURLINFO_CONNECT_TIME_T, &tcp);
+    res.dnsMs = int(dns / 1000);
+    res.tcpMs = int(tcp / 1000);
     if (rc == CURLE_PEER_FAILED_VERIFICATION)
         res.error = "Certificat refusé : vérifiez la date de la console";
     else if (rc != CURLE_OK)

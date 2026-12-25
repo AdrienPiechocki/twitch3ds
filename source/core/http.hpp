@@ -14,6 +14,7 @@ struct Response {
     long status = 0;
     std::string body, error;
     int totalMs = 0, connectMs = 0;  // connexion : 0 si elle était déjà ouverte
+    int dnsMs = 0, tcpMs = 0;
     bool ok() const { return error.empty() && status >= 200 && status < 300; }
     // Message affichable en cas d'échec.
     std::string why() const;
@@ -26,7 +27,8 @@ public:
     Client(const Client&) = delete;
     // post vide : GET.
     Response request(const std::string& url, const std::vector<std::string>& headers = {},
-                     const std::string& post = "", const std::atomic<bool>* cancel = nullptr);
+                     const std::string& post = "", const std::atomic<bool>* cancel = nullptr,
+                     int stallSeconds = 15);
     // Octets reçus par la requête en cours.
     size_t received() const { return received_; }
 private:
