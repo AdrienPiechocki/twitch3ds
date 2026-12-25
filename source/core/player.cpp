@@ -1,0 +1,299 @@
+#include "player.hpp"
+#include "http.hpp"
+#include "twitch.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <ctime>
+
+namespace {
+const size_t kMaxFrames = 6;           // images décodées en attente
+const double kMaxBuffered = 9.0;       // secondes de paquets en mémoire
+const double kStartBuffered = 2.0;
+
+void sleepMs(int ms) {
+#ifdef __3DS__
+    svcSleepThread(ms * 1000000LL);
+#else
+    struct timespec t{ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&t, nullptr);
+#endif
+}
+
+struct Memory {
+    const std::string* data;
+    size_t at;
+};
+int readMemory(void* opaque, uint8_t* buf, int size) {
+    Memory* m = static_cast<Memory*>(opaque);
+    size_t n = std::min(size_t(size), m->data->size() - m->at);
+    if (!n) return AVERROR_EOF;
+    memcpy(buf, m->data->data() + m->at, n);
+    m->at += n;
+    return int(n);
+}
+
+AVCodecContext* openCodec(AVCodecID id, int threads) {
+    const AVCodec* codec = avcodec_find_decoder(id);
+    AVCodecContext* c = codec ? avcodec_alloc_context3(codec) : nullptr;
+    if (!c) return nullptr;
+    c->thread_count = threads;
+    c->thread_type = FF_THREAD_FRAME;
+    if (id == AV_CODEC_ID_H264) {
+        c->skip_loop_filter = AVDISCARD_ALL;  // indispensable à la cadence sur 2DS
+        c->flags2 |= AV_CODEC_FLAG2_FAST;
+    }
+    if (avcodec_open2(c, codec, nullptr) < 0) avcodec_free_context(&c);
+    return c;
+}
+}
+
+void Player::start(const std::string& login, bool audioOnly) {
+    stop();
+    login_ = login;
+    audioOnly_ = audioOnly;
+    quit_ = failed_ = ended_ = false;
+    dropped_ = 0;
+    ready_ = false;
+    lastAudioPts_ = 0;
+    setStatus("Connexion...");
+    {
+        Lock lock(audioMutex_);
+        audioContext_ = openCodec(AV_CODEC_ID_AAC, 1);
+        audioFrame_ = av_frame_alloc();
+    }
+    running_ = true;
+    if (!audioContext_ || !audioFrame_ || !net_.start([this] { network(); }) ||
+        (!audioOnly_ && !video_.start([this] { videoDecode(); })))
+        setStatus("Mémoire insuffisante", true);
+}
+
+void Player::stop() {
+    quit_ = true;
+    net_.join();
+    video_.join();
+    flush();
+    Lock lock(audioMutex_);
+    avcodec_free_context(&audioContext_);
+    av_frame_free(&audioFrame_);
+    running_ = false;
+}
+
+void Player::flush() {
+    Lock lock(mutex_);
+    for (Packet& p : videoPackets_) av_packet_free(&p.packet);
+    for (Packet& p : audioPackets_) av_packet_free(&p.packet);
+    for (AVFrame*& f : frames_) av_frame_free(&f);
+    videoPackets_.clear();
+    audioPackets_.clear();
+    frames_.clear();
+}
+
+void Player::setStatus(const std::string& s, bool fatal) {
+    Lock lock(mutex_);
+    status_ = s;
+    if (fatal) failed_ = true;
+}
+
+std::string Player::status() {
+    Lock lock(mutex_);
+    return status_;
+}
+
+double Player::seconds(std::deque<Packet>& q) {
+    if (q.size() < 2) return 0;
+    double d = q.back().pts - q.front().pts;
+    // Les horodatages sautent autour des publicités : on compte alors les paquets.
+    if (d < 0 || d > 60) d = q.size() / (&q == &videoPackets_ ? 30.0 : 46.9);
+    return d;
+}
+
+bool Player::ready() {
+    Lock lock(mutex_);
+    std::deque<Packet>& q = audioOnly_ ? audioPackets_ : videoPackets_;
+    double buffered = seconds(q);
+    if (!ready_ && (buffered >= kStartBuffered || (ended_ && !q.empty()))) ready_ = true;
+    else if (ready_ && q.empty() && (audioOnly_ || frames_.empty())) ready_ = false;
+    return ready_;
+}
+
+void Player::network() {
+    http::Client client;
+    std::string url, error;
+    if (!twitch::playlistUrl(client, login_, audioOnly_, url, error)) { setStatus(error, true); return; }
+    setStatus("Mise en mémoire...");
+    long long next = -1;
+    int failures = 0, idle = 0;
+    std::vector<twitch::Segment> segments;
+    while (!quit_) {
+        http::Response list = client.request(url, {}, "", &quit_);
+        if (quit_) break;
+        bool ended = false;
+        if (list.ok()) twitch::parseMedia(list.body, segments, ended);
+        if (!list.ok() || segments.empty()) {
+            if (list.status == 404) { setStatus("Le stream est terminé", true); ended_ = true; return; }
+            if (++failures > 5) { setStatus("Réseau : " + list.why(), true); return; }
+            for (int i = 0; i < 20 && !quit_; i++) sleepMs(100);
+            continue;
+        }
+        // Au départ, ou après un long retard : on reprend près du direct.
+        if (next < 0 || next < segments.front().sequence || next > segments.back().sequence + 3)
+            next = segments[segments.size() > 2 ? segments.size() - 2 : 0].sequence;
+        bool got = false;
+        for (const twitch::Segment& s : segments) {
+            if (quit_ || s.sequence < next) continue;
+            for (;;) {  // attend qu'il y ait de la place
+                double buffered;
+                {
+                    Lock lock(mutex_);
+                    buffered = std::max(seconds(audioPackets_), seconds(videoPackets_));
+                }
+                if (quit_ || buffered < kMaxBuffered) break;
+                sleepMs(100);
+            }
+            if (quit_) break;
+            http::Response seg = client.request(s.url, {}, "", &quit_);
+            if (quit_) break;
+            if (!seg.ok()) {
+                if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
+                break;
+            }
+            failures = 0;
+            next = s.sequence + 1;
+            got = true;
+            if (!demux(seg.body, quit_)) { setStatus("Vidéo illisible", true); return; }
+            setStatus("");
+        }
+        if (ended) { ended_ = true; return; }
+        idle = got ? 0 : idle + 1;
+        if (idle > 30) { setStatus("Le stream est terminé", true); ended_ = true; return; }
+        for (int i = 0; i < 10 && !quit_; i++) sleepMs(100);
+    }
+}
+
+bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
+    Memory memory{&data, 0};
+    const int kBuffer = 16 * 1024;
+    unsigned char* buffer = static_cast<unsigned char*>(av_malloc(kBuffer));
+    AVIOContext* io = buffer ? avio_alloc_context(buffer, kBuffer, 0, &memory, readMemory, nullptr, nullptr) : nullptr;
+    AVFormatContext* fmt = io ? avformat_alloc_context() : nullptr;
+    bool ok = false;
+    if (fmt) {
+        fmt->pb = io;
+        AVDictionary* options = nullptr;
+        // Sans cette limite, chaque image réserverait 200 Ko.
+        av_dict_set_int(&options, "max_packet_size", 16 * 1024, 0);
+        ok = avformat_open_input(&fmt, nullptr, av_find_input_format("mpegts"), &options) >= 0;
+        av_dict_free(&options);
+    }
+    AVPacket* read = ok ? av_packet_alloc() : nullptr;
+    while (read && !quit && av_read_frame(fmt, read) >= 0) {
+        AVStream* stream = fmt->streams[read->stream_index];
+        AVMediaType type = stream->codecpar->codec_type;
+        bool video = type == AVMEDIA_TYPE_VIDEO;
+        if ((video && !audioOnly_) || type == AVMEDIA_TYPE_AUDIO) {
+            AVPacket* copy = av_packet_alloc();
+            if (copy && av_new_packet(copy, read->size) == 0) {
+                memcpy(copy->data, read->data, read->size);
+                int64_t ts = read->pts != AV_NOPTS_VALUE ? read->pts : read->dts;
+                double pts = ts == AV_NOPTS_VALUE ? NAN : ts * av_q2d(stream->time_base);
+                Lock lock(mutex_);
+                std::deque<Packet>& q = video ? videoPackets_ : audioPackets_;
+                if (std::isnan(pts)) pts = q.empty() ? 0 : q.back().pts + (video ? 1 / 30.0 : 1024.0 / kRate);
+                copy->pts = int64_t(pts * 1000000);
+                q.push_back({copy, pts});
+            } else {
+                av_packet_free(&copy);
+            }
+        }
+        av_packet_unref(read);
+    }
+    av_packet_free(&read);
+    if (fmt) avformat_close_input(&fmt);
+    if (io) {
+        av_freep(&io->buffer);
+        avio_context_free(&io);
+    } else {
+        av_free(buffer);
+    }
+    return ok;
+}
+
+void Player::videoDecode() {
+    AVCodecContext* c = openCodec(AV_CODEC_ID_H264, 2);
+    AVFrame* frame = av_frame_alloc();
+    if (!c || !frame) setStatus("Décodeur vidéo indisponible", true);
+    while (c && frame && !quit_) {
+        AVPacket* packet = nullptr;
+        {
+            Lock lock(mutex_);
+            if (frames_.size() < kMaxFrames && !videoPackets_.empty()) {
+                packet = videoPackets_.front().packet;
+                videoPackets_.pop_front();
+            }
+        }
+        if (!packet) { sleepMs(4); continue; }
+        if (avcodec_send_packet(c, packet) == 0) {
+            while (avcodec_receive_frame(c, frame) == 0) {
+                AVFrame* out = av_frame_alloc();
+                if (!out) break;
+                av_frame_move_ref(out, frame);
+                Lock lock(mutex_);
+                frames_.push_back(out);
+            }
+        }
+        av_packet_free(&packet);
+    }
+    av_frame_free(&frame);
+    avcodec_free_context(&c);
+}
+
+int Player::decodeAudio(short* out, double& pts) {
+    Lock codec(audioMutex_);
+    if (!audioContext_) return 0;
+    for (;;) {
+        if (avcodec_receive_frame(audioContext_, audioFrame_) == 0) {
+            const AVFrame* f = audioFrame_;
+            if (f->format != AV_SAMPLE_FMT_FLTP) continue;
+            int n = std::min(f->nb_samples, int(kMaxSamples));
+            const float* left = reinterpret_cast<const float*>(f->data[0]);
+            const float* right = reinterpret_cast<const float*>(f->ch_layout.nb_channels > 1 ? f->data[1] : f->data[0]);
+            for (int i = 0; i < n; i++) {
+                out[i * 2] = short(std::max(-1.0f, std::min(left[i], 1.0f)) * 32767);
+                out[i * 2 + 1] = short(std::max(-1.0f, std::min(right[i], 1.0f)) * 32767);
+            }
+            pts = f->pts == AV_NOPTS_VALUE ? lastAudioPts_ : f->pts / 1000000.0;
+            lastAudioPts_ = pts + double(n) / kRate;
+            return n;
+        }
+        AVPacket* packet = nullptr;
+        {
+            Lock lock(mutex_);
+            if (audioPackets_.empty()) return 0;
+            packet = audioPackets_.front().packet;
+            audioPackets_.pop_front();
+        }
+        avcodec_send_packet(audioContext_, packet);
+        av_packet_free(&packet);
+    }
+}
+
+AVFrame* Player::takeFrame(double clock) {
+    Lock lock(mutex_);
+    while (!frames_.empty()) {
+        AVFrame* f = frames_.front();
+        double pts = f->pts / 1000000.0;
+        double late = clock - pts;
+        // Un écart énorme signale un saut d'horodatage, pas une avance ou un retard.
+        bool jump = late > 5 || late < -5;
+        if (!jump && late < -0.01) return nullptr;
+        frames_.pop_front();
+        if (!jump && late > 0.1 && !frames_.empty()) {
+            av_frame_free(&f);
+            dropped_++;
+            continue;
+        }
+        return f;
+    }
+    return nullptr;
+}

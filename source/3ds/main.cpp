@@ -1,0 +1,788 @@
+// Twitch2DS : stream en haut, navigation et tchat en bas.
+#include <3ds.h>
+#include <citro2d.h>
+#include <citro3d.h>
+#include <malloc.h>
+#include <sys/stat.h>
+#include <algorithm>
+#include <cstdio>
+#include <deque>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "chat.hpp"
+#include "http.hpp"
+#include "player.hpp"
+#include "sync.hpp"
+#include "twitch.hpp"
+
+extern "C" {
+u32 __stacksize__ = 128 * 1024;
+}
+
+// --- Placement des fils de FFmpeg ------------------------------------------
+// libctru les créerait tous sur le cœur 0 en priorité minimale : on en place
+// un sur deux sur le second cœur (option --wrap de l'éditeur de liens).
+static int gThreadsMade = 0;
+
+extern "C" int __wrap___syscall_thread_create(void** thread, void* (*func)(void*), void* arg,
+                                              void* stackAddr, size_t stackSize) {
+    if (stackAddr) return 22;
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    int core = (gThreadsMade++ & 1) ? 1 : 0;
+    ThreadFunc entry = reinterpret_cast<ThreadFunc>(func);
+    Thread t = threadCreate(entry, arg, 96 * 1024, prio, core, false);
+    if (!t && core == 1) t = threadCreate(entry, arg, 96 * 1024, prio, 0, false);
+    if (!t) return 12;
+    *thread = t;
+    return 0;
+}
+
+namespace {
+const char* kDir = "sdmc:/3ds/twitch2ds";
+const char* kSessionFile = "sdmc:/3ds/twitch2ds/session.json";
+const char* kClientFile = "sdmc:/3ds/twitch2ds/client_id.txt";
+
+double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
+
+Player gPlayer;
+Chat gChat;
+
+// --- Son -------------------------------------------------------------------
+const int kBuffers = 16;
+struct Audio {
+    Thread thread = nullptr;
+    Mutex mutex;
+    ndspWaveBuf wave[kBuffers];
+    double pts[kBuffers];
+    s16* data = nullptr;
+    bool dsp = false;
+    volatile bool quit = false;
+    double clock = -1;  // position du son, en secondes du stream
+    int next = 0;
+} gAudio;
+
+void resetAudio() {
+    Lock lock(gAudio.mutex);
+    if (gAudio.dsp) {
+        ndspChnWaveBufClear(0);
+        for (ndspWaveBuf& w : gAudio.wave) w.status = NDSP_WBUF_FREE;
+    }
+    gAudio.next = 0;
+    gAudio.clock = -1;
+}
+
+void audioThread(void*) {
+    static short silent[Player::kMaxSamples * 2];
+    double due = 0;
+    while (!gAudio.quit) {
+        bool play = gPlayer.running() && gPlayer.ready();
+        {
+            Lock lock(gAudio.mutex);
+            if (gAudio.dsp) {
+                ndspChnSetPaused(0, !play);
+                while (play) {
+                    ndspWaveBuf& w = gAudio.wave[gAudio.next];
+                    if (w.status == NDSP_WBUF_QUEUED || w.status == NDSP_WBUF_PLAYING) break;
+                    double pts;
+                    int n = gPlayer.decodeAudio(w.data_pcm16, pts);
+                    if (!n) break;
+                    gAudio.pts[gAudio.next] = pts;
+                    w.nsamples = n;
+                    DSP_FlushDataCache(w.data_pcm16, n * 4);
+                    ndspChnWaveBufAdd(0, &w);
+                    gAudio.next = (gAudio.next + 1) % kBuffers;
+                }
+                for (int i = 0; i < kBuffers; i++)
+                    if (gAudio.wave[i].status == NDSP_WBUF_PLAYING)
+                        gAudio.clock = gAudio.pts[i] + ndspChnGetSamplePos(0) / double(Player::kRate);
+            } else if (play && now() >= due) {
+                // Sans DSP : le son sert seulement d'horloge.
+                double pts;
+                int n = gPlayer.decodeAudio(silent, pts);
+                if (n) {
+                    gAudio.clock = pts;
+                    due = (due < now() - 0.2 ? now() : due) + n / double(Player::kRate);
+                }
+            }
+        }
+        svcSleepThread(5000000);
+    }
+}
+
+// --- Image -----------------------------------------------------------------
+const int kTexW = 512, kTexH = 256;
+struct Video {
+    C3D_Tex tex[2];
+    Tex3DS_SubTexture sub;
+    Handle done = 0;
+    bool y2r = false;
+    int shown = 0, width = 0, height = 0;
+
+    void convert(const AVFrame* f) {
+        int w = (f->width + 7) & ~7, h = f->height & ~7;
+        if (!y2r || w > kTexW || h > kTexH || f->linesize[0] < w || f->format != AV_PIX_FMT_YUV420P) return;
+        C3D_Tex& t = tex[shown ^ 1];
+        GSPGPU_FlushDataCache(f->data[0], f->linesize[0] * h);
+        GSPGPU_FlushDataCache(f->data[1], f->linesize[1] * h / 2);
+        GSPGPU_FlushDataCache(f->data[2], f->linesize[2] * h / 2);
+        Y2RU_SetInputFormat(INPUT_YUV420_INDIV_8);
+        Y2RU_SetOutputFormat(OUTPUT_RGB_16_565);
+        Y2RU_SetRotation(ROTATION_NONE);
+        Y2RU_SetBlockAlignment(BLOCK_8_BY_8);
+        Y2RU_SetInputLineWidth(w);
+        Y2RU_SetInputLines(h);
+        Y2RU_SetStandardCoefficient(COEFFICIENT_ITU_R_BT_601_SCALING);
+        Y2RU_SetSendingY(f->data[0], w * h, w, f->linesize[0] - w);
+        Y2RU_SetSendingU(f->data[1], w * h / 4, w / 2, f->linesize[1] - w / 2);
+        Y2RU_SetSendingV(f->data[2], w * h / 4, w / 2, f->linesize[2] - w / 2);
+        Y2RU_SetReceiving(t.data, w * h * 2, w * 8 * 2, (kTexW - w) * 8 * 2);
+        Y2RU_StartConversion();
+        if (R_FAILED(svcWaitSynchronization(done, 100000000LL))) return;
+        width = std::min(f->width, w);
+        height = h;
+        shown ^= 1;
+    }
+
+    void draw() {
+        if (!width) return;
+        sub = {u16(width), u16(height), 0.0f, 1.0f, float(width) / kTexW, 1.0f - float(height) / kTexH};
+        C2D_Image image{&tex[shown], &sub};
+        float scale = std::min(400.0f / width, 240.0f / height);
+        C2D_DrawImageAt(image, (400 - width * scale) / 2, (240 - height * scale) / 2, 0.5f, nullptr, scale, scale);
+    }
+} gVideo;
+
+// --- Texte -----------------------------------------------------------------
+C2D_TextBuf gText, gMeasure;
+
+u32 rgb(unsigned c) { return C2D_Color32((c >> 16) & 255, (c >> 8) & 255, c & 255, 255); }
+const unsigned kBack = 0x0e0e10, kPanel = 0x1f1f23, kAccent = 0x9146ff, kWhite = 0xefeff1, kGrey = 0xadadb8;
+
+float textWidth(const std::string& s, float scale) {
+    C2D_TextBufClear(gMeasure);
+    C2D_Text t;
+    C2D_TextParse(&t, gMeasure, s.c_str());
+    float w, h;
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    return w;
+}
+
+size_t utf8Next(const std::string& s, size_t i) {
+    for (i++; i < s.size() && (s[i] & 0xc0) == 0x80; i++) {}
+    return i;
+}
+
+// Nombre d'octets de s qui tiennent dans la largeur (au moins un caractère).
+size_t fit(const std::string& s, float scale, float width) {
+    // Largeurs des caractères mémorisées : mesurer chacun à chaque image coûte trop.
+    static std::unordered_map<std::string, float> widths;
+    size_t end = 0;
+    float used = 0;
+    while (end < s.size()) {
+        size_t next = utf8Next(s, end);
+        std::string glyph = s.substr(end, next - end);
+        auto found = widths.find(glyph);
+        if (found == widths.end()) {
+            if (widths.size() > 1024) widths.clear();
+            found = widths.emplace(glyph, textWidth(glyph, 1.0f)).first;
+        }
+        used += found->second * scale;
+        if (used > width && end) break;
+        end = next;
+    }
+    return end;
+}
+
+std::string ellipsis(const std::string& s, float scale, float width) {
+    if (textWidth(s, scale) <= width) return s;
+    return s.substr(0, fit(s, scale, width - textWidth("...", scale))) + "...";
+}
+
+void text(const std::string& s, float x, float y, float scale, unsigned color) {
+    if (s.empty()) return;
+    C2D_Text t;
+    C2D_TextParse(&t, gText, s.c_str());
+    C2D_TextOptimize(&t);
+    C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, rgb(color));
+}
+
+void box(float x, float y, float w, float h, unsigned color) { C2D_DrawRectSolid(x, y, 0.4f, w, h, rgb(color)); }
+
+struct Button {
+    float x, y, w, h;
+    bool hit(int px, int py) const { return px >= x && px < x + w && py >= y && py < y + h; }
+    void draw(const std::string& label, bool active = false, float scale = 0.45f) const {
+        box(x + 1, y + 1, w - 2, h - 2, active ? kAccent : kPanel);
+        float tw = textWidth(label, scale);
+        text(label, x + std::max(3.0f, (w - tw) / 2), y + (h - 30 * scale) / 2, scale, kWhite);
+    }
+};
+
+// --- Clavier et fichiers ---------------------------------------------------
+double gLastLoop = 0;
+
+std::string keyboard(const char* hint, const std::string& initial, int limit) {
+    SwkbdState kb;
+    static char buf[1024];
+    swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, limit);
+    swkbdSetHintText(&kb, hint);
+    swkbdSetInitialText(&kb, initial.c_str());
+    swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, "Annuler", false);
+    swkbdSetButton(&kb, SWKBD_BUTTON_RIGHT, "OK", true);
+    SwkbdButton b = swkbdInputText(&kb, buf, sizeof buf);
+    gLastLoop = now();  // le clavier a suspendu la boucle : ce n'est pas une veille
+    return b == SWKBD_BUTTON_RIGHT ? std::string(buf) : std::string();
+}
+
+std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+std::string readFile(const char* path) {
+    char buf[128] = "";
+    FILE* f = fopen(path, "r");
+    if (!f) return "";
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    return trim(std::string(buf, n));
+}
+
+// --- Requêtes en arrière-plan ----------------------------------------------
+struct Jobs {
+    Worker worker;
+    std::atomic<bool> done{false};
+    bool busy = false;
+    std::function<void()> apply;
+    // work s'exécute à part et renvoie ce qu'il faut faire ensuite dans l'interface.
+    bool start(std::function<std::function<void()>()> work) {
+        if (busy) return false;
+        done = false;
+        busy = worker.start([this, work] { apply = work(); done = true; });
+        return busy;
+    }
+    void poll() {
+        if (!busy || !done) return;
+        worker.join();
+        busy = false;
+        std::function<void()> fn = std::move(apply);
+        if (fn) fn();
+    }
+} gJobs;
+
+// --- Application -----------------------------------------------------------
+enum Tab { kFollowed, kTop, kSearch, kAccount, kTabs };
+
+struct Row {
+    std::string name, text;
+    unsigned color;  // couleur du nom ; 0 : ligne système
+};
+
+struct App {
+    twitch::Session session;
+    bool watching = false, audioOnly = false, quit = false;
+    Tab tab = kTop;
+    std::vector<twitch::Channel> list[3];
+    std::string message;
+    float scroll = 0;
+    twitch::Channel channel;
+    std::deque<Row> chat;
+    int chatScroll = 0;
+    twitch::DeviceCode code;
+    bool loggingIn = false, reload = false;  // reload : onglet à charger dès que possible
+    double nextPoll = 0, codeExpiry = 0;
+
+    void load(Tab which, const std::string& query = "") {
+        twitch::Session s = session;
+        message = "Chargement...";
+        std::string before = s.access;
+        bool started = gJobs.start([this, which, query, s, before]() mutable -> std::function<void()> {
+            http::Client h;
+            std::vector<twitch::Channel> result;
+            std::string error;
+            bool ok;
+            if (which == kFollowed) ok = twitch::followed(h, s, result, error);
+            else if (which == kTop) ok = twitch::topStreams(h, result, error);
+            else if (s.loggedIn()) ok = twitch::search(h, s, query, result, error);
+            else {
+                twitch::Channel c;
+                ok = twitch::lookup(h, twitch::cleanLogin(query), c, error);
+                if (ok) result.push_back(c);
+            }
+            return [this, which, result, error, ok, s, before] {
+                adopt(s, before);
+                list[which] = result;
+                if (which != tab) return;
+                scroll = 0;
+                if (!ok) message = error;
+                else message = result.empty() ? (which == kFollowed ? "Aucune chaîne suivie en direct" : "Aucun résultat") : "";
+            };
+        });
+        if (!started) {
+            message = "Patientez...";
+            reload = which != kSearch;
+        }
+    }
+
+    // Reprend les jetons renouvelés pendant une requête.
+    void adopt(const twitch::Session& s, const std::string& before) {
+        // Rien à reprendre, ou le compte a changé entre-temps.
+        if (s.access == before || session.access != before) return;
+        session = s;
+        session.save(kSessionFile);
+    }
+
+    void show(Tab which) {
+        tab = which;
+        scroll = 0;
+        message = "";
+        if (which == kFollowed) {
+            if (session.loggedIn()) load(which);
+            else message = "Connectez-vous dans l'onglet Compte";
+        } else if (which == kTop) {
+            load(which);
+        }
+    }
+
+    void askSearch() {
+        std::string q = keyboard(session.loggedIn() ? "Chercher une chaîne" : "Nom exact de la chaîne", "", 50);
+        if (!trim(q).empty()) load(kSearch, trim(q));
+    }
+
+    void play() {
+        gPlayer.stop();
+        resetAudio();
+        gVideo.width = 0;
+        gThreadsMade = 0;
+        gPlayer.start(channel.login, audioOnly);
+    }
+
+    void watch(const twitch::Channel& c) {
+        channel = c;
+        watching = true;
+        chat.clear();
+        chatScroll = 0;
+        gChat.start(c.login, session.login, session.access);
+        play();
+    }
+
+    void back() {
+        gChat.stop();
+        gPlayer.stop();
+        resetAudio();
+        watching = false;
+        gVideo.width = 0;
+    }
+
+    void write() {
+        if (!gChat.canSend()) {
+            addChat({"", "Connectez-vous (onglet Compte) pour écrire", 0});
+            return;
+        }
+        std::string s = keyboard("Message", "", 500);
+        if (!trim(s).empty()) gChat.send(s);
+    }
+
+    // Découpe un message en lignes de la largeur de l'écran.
+    void addChat(const ChatLine& line) {
+        const float scale = 0.45f, width = 310;
+        std::string name = line.name.empty() ? "" : line.name + " : ";
+        std::string rest = line.text;
+        float room = width - (name.empty() ? 0 : textWidth(name, scale));
+        bool first = true;
+        do {
+            size_t n = rest.empty() ? 0 : fit(rest, scale, std::max(room, 20.0f));
+            if (n < rest.size()) {
+                size_t space = rest.rfind(' ', n);
+                if (space != std::string::npos && space > 0) n = space;
+            }
+            chat.push_back({first ? name : "", rest.substr(0, n), line.name.empty() ? 0 : line.color});
+            if (chatScroll) chatScroll++;
+            rest = trim(rest.substr(n));
+            first = false;
+            room = width;
+        } while (!rest.empty());
+        while (chat.size() > 120) chat.pop_front();
+    }
+
+    void login() {
+        if (session.clientId.empty()) {
+            message = "Saisissez d'abord l'identifiant d'application";
+            return;
+        }
+        twitch::Session s = session;
+        message = "Demande d'un code...";
+        gJobs.start([this, s]() -> std::function<void()> {
+            http::Client h;
+            twitch::DeviceCode c;
+            std::string error;
+            bool ok = twitch::deviceStart(h, s, c, error);
+            return [this, c, error, ok] {
+                if (!ok) { message = error; return; }
+                code = c;
+                loggingIn = true;
+                message = "En attente de votre validation...";
+                nextPoll = now() + c.interval;
+                codeExpiry = now() + c.expires;
+            };
+        });
+    }
+
+    void pollLogin() {
+        if (!loggingIn || gJobs.busy || now() < nextPoll) return;
+        if (now() > codeExpiry) {
+            loggingIn = false;
+            message = "Code expiré, recommencez";
+            return;
+        }
+        nextPoll = now() + code.interval;
+        twitch::Session s = session;
+        twitch::DeviceCode c = code;
+        gJobs.start([this, s, c]() mutable -> std::function<void()> {
+            http::Client h;
+            std::string error;
+            twitch::Poll r = twitch::devicePoll(h, s, c, error);
+            return [this, s, r, error] {
+                if (!loggingIn || r == twitch::Poll::Waiting) return;
+                loggingIn = false;
+                if (r == twitch::Poll::Failed) { message = error; return; }
+                session = s;
+                session.save(kSessionFile);
+                message = "";
+                show(kFollowed);
+            };
+        });
+    }
+
+    void logout() {
+        session.clear();
+        session.save(kSessionFile);
+        list[kFollowed].clear();
+        message = "Déconnecté";
+    }
+
+    void askClientId() {
+        std::string id = trim(keyboard("Identifiant d'application (Client ID)", session.clientId, 40));
+        if (id.empty() || id == session.clientId) return;
+        session.clear();
+        session.clientId = id;
+        session.save(kSessionFile);
+        message = "Identifiant enregistré";
+    }
+
+    // --- Entrées -----------------------------------------------------------
+    static Button tabButton(int i) { return {float(i * 80), 0, 80, 30}; }
+    const Button kSearchButton{60, 34, 200, 28};
+    const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
+    const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
+    float listTop() const { return tab == kSearch ? 66 : 32; }
+
+    void tap(int x, int y) {
+        if (watching) {
+            if (kBackButton.hit(x, y)) back();
+            else if (kModeButton.hit(x, y)) toggleAudio();
+            else if (kWriteButton.hit(x, y)) write();
+            return;
+        }
+        for (int i = 0; i < kTabs; i++)
+            if (tabButton(i).hit(x, y)) {
+                if (!loggingIn) show(Tab(i));
+                return;
+            }
+        if (tab == kAccount) {
+            if (loggingIn) {
+                if (kLoginButton.hit(x, 140) && y > 190) { loggingIn = false; message = ""; }
+            } else if (session.loggedIn()) {
+                if (kLoginButton.hit(x, y)) logout();
+            } else if (kIdButton.hit(x, y)) {
+                askClientId();
+            } else if (kLoginButton.hit(x, y)) {
+                login();
+            }
+            return;
+        }
+        if (tab == kSearch && kSearchButton.hit(x, y)) { askSearch(); return; }
+        if (y < listTop()) return;
+        int i = int((y - listTop() + scroll) / 42);
+        if (i >= 0 && i < int(list[tab].size())) watch(list[tab][i]);
+    }
+
+    void drag(int dy) {
+        if (watching) {
+            static int rest = 0;
+            rest += dy;
+            chatScroll += rest / 15;
+            rest %= 15;
+            chatScroll = std::max(0, std::min(chatScroll, std::max(0, int(chat.size()) - 13)));
+        } else if (tab != kAccount) {
+            float max = std::max(0.0f, list[tab].size() * 42 - (240 - listTop()));
+            scroll = std::max(0.0f, std::min(scroll - dy, max));
+        }
+    }
+
+    void toggleAudio() {
+        audioOnly = !audioOnly;
+        play();
+    }
+
+    void keys(u32 down) {
+        if (down & KEY_START) quit = true;
+        if (watching) {
+            if (down & KEY_B) back();
+            else if (down & KEY_X) toggleAudio();
+            else if (down & KEY_Y) write();
+            else if (down & KEY_A) { chatScroll = 0; play(); }  // revenir au direct
+        } else {
+            if (down & KEY_L) show(Tab((tab + kTabs - 1) % kTabs));
+            if (down & KEY_R) show(Tab((tab + 1) % kTabs));
+            if ((down & KEY_B) && loggingIn) { loggingIn = false; message = ""; }
+        }
+    }
+
+    void update() {
+        gJobs.poll();
+        if (reload && !gJobs.busy) {
+            reload = false;
+            if (!watching && !loggingIn) show(tab);
+        }
+        pollLogin();
+        if (!watching) return;
+        std::vector<ChatLine> lines;
+        gChat.drain(lines);
+        for (const ChatLine& l : lines) addChat(l);
+        AVFrame* f = nullptr;
+        double clock = gAudio.clock;
+        if (clock >= 0) f = gPlayer.takeFrame(clock);
+        if (f) {
+            gVideo.convert(f);
+            av_frame_free(&f);
+        }
+    }
+
+    // --- Affichage ---------------------------------------------------------
+    void drawTop() {
+        if (!watching) {
+            text("Twitch2DS", 130, 90, 1.1f, kAccent);
+            std::string who = session.loggedIn() ? "Connecté : " + session.login : "Non connecté";
+            text(who, 200 - textWidth(who, 0.5f) / 2, 130, 0.5f, kGrey);
+            return;
+        }
+        if (!audioOnly) gVideo.draw();
+        std::string status = gPlayer.status();
+        if (status.empty() && !gPlayer.ready()) status = "Mise en mémoire...";
+        if (status.empty() && audioOnly) status = "Son seul";
+        if (!status.empty()) {
+            box(0, 210, 400, 30, 0x000000);
+            text(ellipsis(status, 0.55f, 388), 8, 216, 0.55f, kWhite);
+        }
+    }
+
+    void drawList() {
+        const std::vector<twitch::Channel>& items = list[tab];
+        float y = listTop() - scroll;
+        for (const twitch::Channel& c : items) {
+            if (y > -42 && y < 240) {
+                box(2, y + 1, 316, 40, kPanel);
+                std::string count = c.viewers < 0 ? "hors ligne" : c.viewers > 0 ? std::to_string(c.viewers) : "en direct";
+                float cw = textWidth(count, 0.4f);
+                text(count, 312 - cw, y + 5, 0.4f, c.viewers < 0 ? kGrey : 0xff6b6b);
+                text(ellipsis(c.name, 0.5f, 296 - cw), 8, y + 3, 0.5f, kWhite);
+                std::string sub = c.game.empty() ? c.title : c.game + " - " + c.title;
+                text(ellipsis(sub, 0.4f, 304), 8, y + 22, 0.4f, kGrey);
+            }
+            y += 42;
+        }
+    }
+
+    void drawAccount() {
+        if (loggingIn) {
+            text("Sur un téléphone ou un PC, ouvrez :", 12, 40, 0.5f, kGrey);
+            std::string url = code.url.substr(0, code.url.find('?'));
+            text(ellipsis(url, 0.55f, 300), 12, 60, 0.55f, kWhite);
+            text("et saisissez ce code :", 12, 90, 0.5f, kGrey);
+            text(code.user, 160 - textWidth(code.user, 1.3f) / 2, 112, 1.3f, kAccent);
+            text(message, 12, 170, 0.45f, kGrey);
+            Button{30, 196, 260, 34}.draw("Annuler (B)");
+            return;
+        }
+        if (session.loggedIn()) {
+            text("Connecté : " + session.login, 30, 60, 0.6f, kWhite);
+            kLoginButton.draw("Se déconnecter");
+        } else {
+            text(session.clientId.empty() ? "Aucun identifiant d'application" : "Identifiant d'application enregistré",
+                 30, 52, 0.45f, kGrey);
+            kIdButton.draw("Saisir l'identifiant");
+            kLoginButton.draw("Se connecter", !session.clientId.empty());
+        }
+        text(ellipsis(message, 0.45f, 300), 12, 210, 0.45f, kWhite);
+    }
+
+    void drawBottom() {
+        if (watching) {
+            const int lines = 13;
+            int end = int(chat.size()) - chatScroll;
+            float y = 33;
+            for (int i = std::max(0, end - lines); i < end; i++, y += 15.8f) {
+                const Row& r = chat[i];
+                float x = 5;
+                if (!r.name.empty()) {
+                    // Les couleurs très sombres seraient illisibles sur ce fond.
+                    unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
+                    text(r.name, x, y, 0.45f, light < 200 ? kAccent : c);
+                    x += textWidth(r.name, 0.45f);
+                }
+                text(r.text, x, y, 0.45f, r.color ? kWhite : kGrey);
+            }
+            box(0, 0, 320, 30, kBack);
+            kBackButton.draw("<", false, 0.55f);
+            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 124), 48, 7, 0.5f, kWhite);
+            kModeButton.draw(audioOnly ? "Vidéo" : "Son seul");
+            kWriteButton.draw("Écrire", gChat.canSend());
+            return;
+        }
+        if (tab == kAccount) {
+            drawAccount();
+        } else {
+            drawList();
+            box(0, 0, 320, listTop(), kBack);
+            if (tab == kSearch) kSearchButton.draw(session.loggedIn() ? "Chercher..." : "Ouvrir une chaîne...", true);
+            if (!message.empty()) text(ellipsis(message, 0.45f, 300), 12, listTop() + 40, 0.45f, kWhite);
+        }
+        const char* names[kTabs] = {"Suivis", "En direct", "Chercher", "Compte"};
+        for (int i = 0; i < kTabs; i++) tabButton(i).draw(names[i], i == tab);
+    }
+};
+}
+
+int main() {
+    gfxInitDefault();
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    C2D_Prepare();
+    C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    gText = C2D_TextBufNew(8192);
+    gMeasure = C2D_TextBufNew(1024);
+    for (C3D_Tex& t : gVideo.tex) {
+        C3D_TexInit(&t, kTexW, kTexH, GPU_RGB565);
+        C3D_TexSetFilter(&t, GPU_LINEAR, GPU_LINEAR);
+    }
+    gVideo.y2r = R_SUCCEEDED(y2rInit());
+    if (gVideo.y2r) {
+        Y2RU_SetTransferEndInterrupt(true);
+        Y2RU_GetTransferEndEvent(&gVideo.done);
+    }
+    romfsInit();
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(kDir, 0777);
+    const u32 kSocSize = 0x80000;
+    u32* soc = static_cast<u32*>(memalign(0x1000, kSocSize));
+    bool network = soc && R_SUCCEEDED(socInit(soc, kSocSize));
+    sslcInit(0);  // source d'aléa de mbedTLS
+    APT_SetAppCpuTimeLimit(80);
+    http::init("romfs:/cacert.pem");
+    av_log_set_level(AV_LOG_QUIET);
+
+    gAudio.dsp = R_SUCCEEDED(ndspInit());
+    if (gAudio.dsp) {
+        gAudio.data = static_cast<s16*>(linearAlloc(kBuffers * Player::kMaxSamples * 4));
+        ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+        ndspChnReset(0);
+        ndspChnSetRate(0, Player::kRate);
+        ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+        for (int i = 0; i < kBuffers; i++) {
+            gAudio.wave[i] = ndspWaveBuf();
+            gAudio.wave[i].data_pcm16 = gAudio.data + i * Player::kMaxSamples * 2;
+        }
+    }
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    gAudio.thread = threadCreate(audioThread, nullptr, 64 * 1024, prio - 1, -2, false);
+
+    static App app;
+    app.session.load(kSessionFile);
+    std::string fileId = readFile(kClientFile);
+    if (app.session.clientId.empty()) app.session.clientId = fileId;
+    if (!network) app.message = "Pas de réseau";
+    else app.show(app.session.loggedIn() ? kFollowed : kTop);
+    if (!gAudio.dsp) app.message = "Pas de son : dspfirm.cdc absent (menu Rosalina)";
+
+    touchPosition last{}, start{};
+    bool touching = false, moved = false;
+    gLastLoop = now();
+    while (aptMainLoop() && !app.quit) {
+        double t = now();
+        // Retour de veille : on reprend au direct.
+        if (app.watching && t - gLastLoop > 3) app.play();
+        gLastLoop = t;
+
+        hidScanInput();
+        u32 down = hidKeysDown(), held = hidKeysHeld(), up = hidKeysUp();
+        app.keys(down);
+        if (held & KEY_TOUCH) {
+            touchPosition p;
+            hidTouchRead(&p);
+            if (!touching) {
+                touching = true;
+                moved = false;
+                start = last = p;
+            } else {
+                if (abs(p.px - start.px) > 8 || abs(p.py - start.py) > 8) moved = true;
+                if (moved) {
+                    app.drag(int(p.py) - int(last.py));
+                    last = p;
+                }
+            }
+        } else if (touching && (up & KEY_TOUCH)) {
+            touching = false;
+            if (!moved) app.tap(start.px, start.py);
+        }
+        app.update();
+
+        C2D_TextBufClear(gText);
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        C2D_TargetClear(top, rgb(0x000000));
+        C2D_SceneBegin(top);
+        app.drawTop();
+        C2D_TargetClear(bottom, rgb(kBack));
+        C2D_SceneBegin(bottom);
+        app.drawBottom();
+        C3D_FrameEnd(0);
+    }
+
+    gAudio.quit = true;
+    if (gAudio.thread) {
+        threadJoin(gAudio.thread, U64_MAX);
+        threadFree(gAudio.thread);
+    }
+    gChat.stop();
+    gPlayer.stop();
+    while (gJobs.busy) {
+        gJobs.poll();
+        svcSleepThread(10000000);
+    }
+    if (gAudio.dsp) {
+        ndspExit();
+        linearFree(gAudio.data);
+    }
+    http::shutdown();
+    sslcExit();
+    if (network) socExit();
+    free(soc);
+    romfsExit();
+    if (gVideo.y2r) {
+        svcCloseHandle(gVideo.done);
+        y2rExit();
+    }
+    for (C3D_Tex& t : gVideo.tex) C3D_TexDelete(&t);
+    C2D_TextBufDelete(gText);
+    C2D_TextBufDelete(gMeasure);
+    C2D_Fini();
+    C3D_Fini();
+    gfxExit();
+    return 0;
+}

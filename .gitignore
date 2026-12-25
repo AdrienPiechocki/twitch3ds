@@ -1,0 +1,7 @@
+build/
+ffmpeg/
+*.3dsx
+*.smdh
+*.elf
+tests/live_bin
+prototype/build/

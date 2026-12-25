@@ -1,0 +1,49 @@
+// Twitch : connexion par code, listes de chaînes et adresses de lecture.
+#pragma once
+#include <string>
+#include <vector>
+#include "http.hpp"
+
+namespace twitch {
+struct Channel {
+    std::string login, name, title, game;
+    int viewers = -1;  // -1 : hors ligne ou inconnu
+};
+
+struct Session {
+    std::string clientId, access, refresh, login, userId;
+    bool loggedIn() const { return !access.empty() && !login.empty(); }
+    bool load(const std::string& file);
+    void save(const std::string& file) const;
+    void clear() { access.clear(); refresh.clear(); login.clear(); userId.clear(); }
+};
+
+struct DeviceCode {
+    std::string device, user, url;
+    int interval = 5, expires = 600;
+};
+
+enum class Poll { Waiting, Done, Failed };
+
+// Toutes les fonctions renvoient false et remplissent error en cas d'échec.
+bool deviceStart(http::Client& h, const Session& s, DeviceCode& out, std::string& error);
+Poll devicePoll(http::Client& h, Session& s, const DeviceCode& code, std::string& error);
+bool refresh(http::Client& h, Session& s, std::string& error);
+
+bool topStreams(http::Client& h, std::vector<Channel>& out, std::string& error);
+bool followed(http::Client& h, Session& s, std::vector<Channel>& out, std::string& error);
+bool search(http::Client& h, Session& s, const std::string& query, std::vector<Channel>& out, std::string& error);
+bool lookup(http::Client& h, const std::string& login, Channel& out, std::string& error);
+
+// Adresse de la liste de segments d'une chaîne (lecture non officielle).
+bool playlistUrl(http::Client& h, const std::string& login, bool audioOnly, std::string& url, std::string& error);
+
+struct Segment {
+    long long sequence = 0;
+    std::string url;
+    double duration = 0;
+};
+void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended);
+std::string pickVariant(const std::string& master, bool audioOnly);
+std::string cleanLogin(const std::string& input);
+}
