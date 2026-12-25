@@ -1,4 +1,5 @@
 // Twitch3DS : stream en haut, navigation et tchat en bas.
+#include "../core/lang.hpp"
 #include <3ds.h>
 #include <citro2d.h>
 #include <citro3d.h>
@@ -52,6 +53,7 @@ namespace {
 const char* kDir = "sdmc:/3ds/twitch3ds";
 const char* kSessionFile = "sdmc:/3ds/twitch3ds/session.json";
 const char* kClientFile = "sdmc:/3ds/twitch3ds/client_id.txt";
+const char* kLangFile = "sdmc:/3ds/twitch3ds/lang.txt";
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
@@ -322,7 +324,7 @@ std::string keyboard(const char* hint, const std::string& initial, int limit) {
     swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, limit);
     swkbdSetHintText(&kb, hint);
     swkbdSetInitialText(&kb, initial.c_str());
-    swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, "Annuler", false);
+    swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, tr("Annuler", "Cancel"), false);
     swkbdSetButton(&kb, SWKBD_BUTTON_RIGHT, "OK", true);
     SwkbdButton b = swkbdInputText(&kb, buf, sizeof buf);
     gLastLoop = now();  // le clavier a suspendu la boucle : ce n'est pas une veille
@@ -403,7 +405,7 @@ struct App {
 
     void load(Tab which, const std::string& query = "") {
         twitch::Session s = session;
-        message = "Chargement...";
+        message = tr("Chargement...", "Loading...");
         std::string before = s.access;
         bool started = gJobs.start([this, which, query, s, before]() mutable -> std::function<void()> {
             http::Client h;
@@ -424,11 +426,11 @@ struct App {
                 if (which != tab) return;
                 scroll = 0;
                 if (!ok) message = error;
-                else message = result.empty() ? (which == kFollowed ? "Aucune chaîne suivie" : "Aucun résultat") : "";
+                else message = result.empty() ? (which == kFollowed ? tr("Aucune chaîne suivie", "No followed channel") : tr("Aucun résultat", "No result")) : "";
             };
         });
         if (!started) {
-            message = "Patientez...";
+            message = tr("Patientez...", "Please wait...");
             reload = which != kSearch;
         }
     }
@@ -442,12 +444,12 @@ struct App {
     }
 
     void showVods(const twitch::Channel& c) {
-        if (gJobs.busy) { message = "Patientez..."; return; }
+        if (gJobs.busy) { message = tr("Patientez...", "Please wait..."); return; }
         channel = c;
         vodList = true;
         vods.clear();
         scroll = 0;
-        message = "Chargement...";
+        message = tr("Chargement...", "Loading...");
         std::string login = c.login;
         gJobs.start([this, login]() -> std::function<void()> {
             http::Client h;
@@ -457,7 +459,7 @@ struct App {
             return [this, login, result, error, ok] {
                 if (!vodList || channel.login != login) return;
                 vods = result;
-                message = !ok ? error : result.empty() ? "Aucune rediffusion disponible" : "";
+                message = !ok ? error : result.empty() ? tr("Aucune rediffusion disponible", "No past broadcast available") : "";
             };
         });
     }
@@ -475,14 +477,14 @@ struct App {
         message = "";
         if (which == kFollowed) {
             if (session.loggedIn()) load(which);
-            else message = "Connectez-vous dans l'onglet Compte";
+            else message = tr("Connectez-vous dans l'onglet Compte", "Log in from the Account tab");
         } else if (which == kTop) {
             load(which);
         }
     }
 
     void askSearch() {
-        std::string q = keyboard(session.loggedIn() ? "Chercher une chaîne" : "Nom exact de la chaîne", "", 50);
+        std::string q = keyboard(session.loggedIn() ? tr("Chercher une chaîne", "Search for a channel") : tr("Nom exact de la chaîne", "Exact channel name"), "", 50);
         if (!trim(q).empty()) load(kSearch, trim(q));
     }
 
@@ -503,7 +505,7 @@ struct App {
         chatScroll = 0;
         chatAt = now() + 25;
         play();
-        addChat({"", "Le tchat démarre avec la vidéo...", 0, {}});
+        addChat({"", tr("Le tchat démarre avec la vidéo...", "The chat starts with the video..."), 0, {}});
     }
 
     void watchVod(const twitch::Vod& v) {
@@ -523,7 +525,8 @@ struct App {
             cpuLimit = want;
             APT_SetAppCpuTimeLimit(want);
         }
-        gEmotes.loader.pause(watching && !playing && !gPlayer.failed() && !gPlayer.ended() && chatAt > 0);
+        // Les émoticônes ne sont téléchargées que si la vidéo a de l'avance.
+        gEmotes.loader.pause(watching && !gPlayer.failed() && !gPlayer.ended() && (!playing || gPlayer.buffered() < 8));
         if (chatAt > 0 && watching && (playing || gPlayer.failed() || now() > chatAt)) {
             chatAt = 0;
             gChat.start(channel.login, session.login, session.access);
@@ -557,7 +560,7 @@ struct App {
     void write() {
         if (chatAt > 0) return;
         if (!gChat.canSend()) {
-            addChat({"", "Connectez-vous (onglet Compte) pour écrire", 0, {}});
+            addChat({"", tr("Connectez-vous (onglet Compte) pour écrire", "Log in (Account tab) to write"), 0, {}});
             return;
         }
         std::string s = keyboard("Message", "", 500);
@@ -630,11 +633,11 @@ struct App {
 
     void login() {
         if (session.clientId.empty()) {
-            message = "Saisissez d'abord l'identifiant d'application";
+            message = tr("Saisissez d'abord l'identifiant d'application", "Enter the application ID first");
             return;
         }
         twitch::Session s = session;
-        message = "Demande d'un code...";
+        message = tr("Demande d'un code...", "Requesting a code...");
         gJobs.start([this, s]() -> std::function<void()> {
             http::Client h;
             twitch::DeviceCode c;
@@ -644,7 +647,7 @@ struct App {
                 if (!ok) { message = error; return; }
                 code = c;
                 loggingIn = true;
-                message = "En attente de votre validation...";
+                message = tr("En attente de votre validation...", "Waiting for your approval...");
                 nextPoll = now() + c.interval;
                 codeExpiry = now() + c.expires;
             };
@@ -655,7 +658,7 @@ struct App {
         if (!loggingIn || gJobs.busy || now() < nextPoll) return;
         if (now() > codeExpiry) {
             loggingIn = false;
-            message = "Code expiré, recommencez";
+            message = tr("Code expiré, recommencez", "Code expired, start again");
             return;
         }
         nextPoll = now() + code.interval;
@@ -681,16 +684,16 @@ struct App {
         session.clear();
         session.save(kSessionFile);
         list[kFollowed].clear();
-        message = "Déconnecté";
+        message = tr("Déconnecté", "Logged out");
     }
 
     void askClientId() {
-        std::string id = trim(keyboard("Identifiant d'application (Client ID)", session.clientId, 40));
+        std::string id = trim(keyboard(tr("Identifiant d'application (Client ID)", "Application ID (Client ID)"), session.clientId, 40));
         if (id.empty() || id == session.clientId) return;
         session.clear();
         session.clientId = id;
         session.save(kSessionFile);
-        message = "Identifiant enregistré";
+        message = tr("Identifiant enregistré", "ID saved");
     }
 
     // --- Entrées -----------------------------------------------------------
@@ -701,6 +704,7 @@ struct App {
     static Button tabButton(int i) { return {float(i * 80), 0, 80, 30}; }
     const Button kSearchButton{60, 34, 200, 28};
     const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
+    const Button kLangButton{30, 166, 260, 30};
     const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
     float listTop() const { return tab == kSearch && !vodList ? 66 : 32; }
     size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
@@ -730,6 +734,8 @@ struct App {
         if (tab == kAccount) {
             if (loggingIn) {
                 if (kLoginButton.hit(x, 140) && y > 190) { loggingIn = false; message = ""; }
+            } else if (kLangButton.hit(x, y)) {
+                toggleLanguage();
             } else if (session.loggedIn()) {
                 if (kLoginButton.hit(x, y)) logout();
             } else if (kIdButton.hit(x, y)) {
@@ -842,7 +848,7 @@ struct App {
         }
         if (!showMemory && total - used > 3 * 1024) return;
         char line[128];
-        snprintf(line, sizeof line, "Memoire : %u / %u Ko (libre mini %u) - lineaire libre %lu Ko", used, total, low,
+        snprintf(line, sizeof line, tr("Memoire : %u / %u Ko (libre mini %u) - lineaire libre %lu Ko", "Memory: %u / %u KB (min free %u) - linear free %lu KB"), used, total, low,
                  (unsigned long)(linearSpaceFree() / 1024));
         box(0, 0, 400, 18, 0x000000);
         text(line, 4, 2, 0.42f, total - used > 3 * 1024 ? kWhite : 0xff6b6b);
@@ -856,15 +862,15 @@ struct App {
     void drawScreen() {
         if (!watching) {
             text("Twitch3DS", 130, 90, 1.1f, kAccent);
-            std::string who = session.loggedIn() ? "Connecté : " + session.login : "Non connecté";
+            std::string who = session.loggedIn() ? std::string(tr("Connecté : ", "Logged in: ")) + session.login : tr("Non connecté", "Not logged in");
             text(who, 200 - textWidth(who, 0.5f) / 2, 130, 0.5f, kGrey);
             return;
         }
         if (!audioOnly) gVideo.draw();
         std::string status = gPlayer.status();
-        if (status.empty() && !gPlayer.ready()) status = gPlayer.ended() ? "Fin de la vidéo" : "Mise en mémoire...";
+        if (status.empty() && !gPlayer.ready()) status = gPlayer.ended() ? tr("Fin de la vidéo", "End of the video") : tr("Mise en mémoire...", "Buffering...");
         if (paused) status = "Pause";
-        if (status.empty() && audioOnly) status = "Son seul";
+        if (status.empty() && audioOnly) status = tr("Son seul", "Audio only");
         static double waiting = 0;
         if (status.empty() || gPlayer.ready() || paused) waiting = now();
         if (showMemory || now() - waiting > 8) {
@@ -909,7 +915,7 @@ struct App {
         box(10, 144, done, 8, kAccent);
         box(10 + done - 3, 140, 6, 16, kWhite);
         kRewind.draw("-30 s");
-        kPause.draw(paused ? "Lecture" : "Pause", paused);
+        kPause.draw(paused ? tr("Lecture", "Play") : "Pause", paused);
         kForward.draw("+30 s");
         kLongRewind.draw("-5 min");
         kLongForward.draw("+5 min");
@@ -921,11 +927,11 @@ struct App {
         for (const twitch::Channel& c : items) {
             if (y > -42 && y < 240) {
                 box(2, y + 1, 316, 40, kPanel);
-                std::string count = c.viewers < 0 ? "hors ligne" : c.viewers > 0 ? std::to_string(c.viewers) : "en direct";
+                std::string count = c.viewers < 0 ? tr("hors ligne", "offline") : c.viewers > 0 ? std::to_string(c.viewers) : tr("en direct", "live");
                 float cw = textWidth(count, 0.4f);
                 text(count, 312 - cw, y + 5, 0.4f, c.viewers < 0 ? kGrey : 0xff6b6b);
                 text(ellipsis(c.name, 0.5f, 296 - cw), 8, y + 3, 0.5f, kWhite);
-                std::string sub = c.viewers < 0 && c.title.empty() ? "Toucher pour les rediffusions"
+                std::string sub = c.viewers < 0 && c.title.empty() ? tr("Toucher pour les rediffusions", "Tap for past broadcasts")
                                   : c.game.empty() ? c.title : c.game + " - " + c.title;
                 text(ellipsis(sub, 0.4f, 250), 8, y + 22, 0.4f, kGrey);
                 vodButton(y).draw("VOD", true, 0.4f);
@@ -934,26 +940,36 @@ struct App {
         }
     }
 
+    void toggleLanguage() {
+        language() = language() == kEnglish ? kFrench : kEnglish;
+        if (FILE* f = fopen(kLangFile, "w")) {
+            fputs(language() == kEnglish ? "en" : "fr", f);
+            fclose(f);
+        }
+        message = "";
+    }
+
     void drawAccount() {
         if (loggingIn) {
-            text("Sur un téléphone ou un PC, ouvrez :", 12, 40, 0.5f, kGrey);
+            text(tr("Sur un téléphone ou un PC, ouvrez :", "On a phone or a PC, open:"), 12, 40, 0.5f, kGrey);
             std::string url = code.url.substr(0, code.url.find('?'));
             text(ellipsis(url, 0.55f, 300), 12, 60, 0.55f, kWhite);
-            text("et saisissez ce code :", 12, 90, 0.5f, kGrey);
+            text(tr("et saisissez ce code :", "and enter this code:"), 12, 90, 0.5f, kGrey);
             text(code.user, 160 - textWidth(code.user, 1.3f) / 2, 112, 1.3f, kAccent);
             text(message, 12, 170, 0.45f, kGrey);
-            Button{30, 196, 260, 34}.draw("Annuler (B)");
+            Button{30, 196, 260, 34}.draw(tr("Annuler (B)", "Cancel (B)"));
             return;
         }
         if (session.loggedIn()) {
-            text("Connecté : " + session.login, 30, 60, 0.6f, kWhite);
-            kLoginButton.draw("Se déconnecter");
+            text(std::string(tr("Connecté : ", "Logged in: ")) + session.login, 30, 60, 0.6f, kWhite);
+            kLoginButton.draw(tr("Se déconnecter", "Log out"));
         } else {
-            text(session.clientId.empty() ? "Aucun identifiant d'application" : "Identifiant d'application enregistré",
+            text(session.clientId.empty() ? tr("Aucun identifiant d'application", "No application ID") : tr("Identifiant d'application enregistré", "Application ID saved"),
                  30, 52, 0.45f, kGrey);
-            kIdButton.draw("Saisir l'identifiant");
-            kLoginButton.draw("Se connecter", !session.clientId.empty());
+            kIdButton.draw(tr("Saisir l'identifiant", "Enter the ID"));
+            kLoginButton.draw(tr("Se connecter", "Log in"), !session.clientId.empty());
         }
+        kLangButton.draw(language() == kEnglish ? "Language: English" : "Langue : Français");
         text(ellipsis(message, 0.45f, 300), 12, 210, 0.45f, kWhite);
     }
 
@@ -962,7 +978,7 @@ struct App {
             drawVodControls();
             kBackButton.draw("<", false, 0.55f);
             text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 118), 50, 7, 0.5f, kWhite);
-            kModeButton.draw(audioOnly ? "Vidéo" : "Son seul");
+            kModeButton.draw(audioOnly ? tr("Vidéo", "Video") : tr("Son seul", "Audio only"));
             return;
         }
         if (watching) {
@@ -984,15 +1000,15 @@ struct App {
             box(0, 0, 320, 30, kBack);
             kBackButton.draw("<", false, 0.55f);
             text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 124), 48, 7, 0.5f, kWhite);
-            kModeButton.draw(audioOnly ? "Vidéo" : "Son seul");
-            kWriteButton.draw("Écrire", gChat.canSend());
+            kModeButton.draw(audioOnly ? tr("Vidéo", "Video") : tr("Son seul", "Audio only"));
+            kWriteButton.draw(tr("Écrire", "Write"), gChat.canSend());
             return;
         }
         if (vodList) {
             drawVods();
             box(0, 0, 320, listTop(), kBack);
             kVodBack.draw("<", false, 0.55f);
-            text(ellipsis("VOD de " + (channel.name.empty() ? channel.login : channel.name), 0.5f, 260), 52, 7, 0.5f, kWhite);
+            text(ellipsis(std::string(tr("VOD de ", "VODs of ")) + (channel.name.empty() ? channel.login : channel.name), 0.5f, 260), 52, 7, 0.5f, kWhite);
             if (!message.empty()) text(ellipsis(message, 0.45f, 300), 12, listTop() + 40, 0.45f, kWhite);
             return;
         }
@@ -1001,10 +1017,10 @@ struct App {
         } else {
             drawList();
             box(0, 0, 320, listTop(), kBack);
-            if (tab == kSearch) kSearchButton.draw(session.loggedIn() ? "Chercher..." : "Ouvrir une chaîne...", true);
+            if (tab == kSearch) kSearchButton.draw(session.loggedIn() ? tr("Chercher...", "Search...") : tr("Ouvrir une chaîne...", "Open a channel..."), true);
             if (!message.empty()) text(ellipsis(message, 0.45f, 300), 12, listTop() + 40, 0.45f, kWhite);
         }
-        const char* names[kTabs] = {"Suivis", "En direct", "Chercher", "Compte"};
+        const char* names[kTabs] = {tr("Suivis", "Followed"), tr("En direct", "Live"), tr("Chercher", "Search"), tr("Compte", "Account")};
         for (int i = 0; i < kTabs; i++) tabButton(i).draw(names[i], i == tab);
     }
 };
@@ -1060,13 +1076,15 @@ int main() {
          (unsigned long)(linearSpaceFree() / 1024), gAudio.dsp);
     gEmotes.loader.start();
 
+    if (readFile(kLangFile).compare(0, 2, "fr") == 0) language() = kFrench;
+
     static App app;
     app.session.load(kSessionFile);
     std::string fileId = readFile(kClientFile);
     if (app.session.clientId.empty()) app.session.clientId = fileId;
-    if (!network) app.message = "Pas de réseau";
+    if (!network) app.message = tr("Pas de réseau", "No network");
     else app.show(app.session.loggedIn() ? kFollowed : kTop);
-    if (!gAudio.dsp) app.message = "Pas de son : dspfirm.cdc absent (menu Rosalina)";
+    if (!gAudio.dsp) app.message = tr("Pas de son : dspfirm.cdc absent (menu Rosalina)", "No sound: dspfirm.cdc missing (Rosalina menu)");
 
     touchPosition last{}, start{};
     bool touching = false, moved = false;

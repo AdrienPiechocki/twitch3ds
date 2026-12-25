@@ -1,3 +1,4 @@
+#include "lang.hpp"
 #include "http.hpp"
 #include <curl/curl.h>
 #ifdef __3DS__
@@ -54,7 +55,7 @@ std::string escape(const std::string& s) {
 
 std::string Response::why() const {
     if (!error.empty()) return error;
-    return "Erreur " + std::to_string(status);
+    return std::string(tr("Erreur ", "Error ")) + std::to_string(status);
 }
 
 Client::Client() : curl_(curl_easy_init()) {}
@@ -66,7 +67,7 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
                          const std::string& post, const std::atomic<bool>* cancel, int stallSeconds) {
     Response res;
     CURL* c = curl_;
-    if (!c) { res.error = "Mémoire insuffisante"; return res; }
+    if (!c) { res.error = tr("Mémoire insuffisante", "Out of memory"); return res; }
     curl_easy_reset(c);  // conserve les connexions ouvertes
     char err[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
@@ -111,7 +112,7 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     res.dnsMs = int(dns / 1000);
     res.tcpMs = int(tcp / 1000);
     if (rc == CURLE_PEER_FAILED_VERIFICATION)
-        res.error = "Certificat refusé : vérifiez la date de la console";
+        res.error = tr("Certificat refusé : vérifiez la date de la console", "Certificate rejected: check the console date");
     else if (rc != CURLE_OK)
         res.error = err[0] ? err : curl_easy_strerror(rc);
     curl_slist_free_all(list);

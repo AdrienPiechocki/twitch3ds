@@ -3,6 +3,9 @@
 Client Twitch **non officiel** pour 2DS / 3DS (homebrew) : le stream en haut,
 la navigation et le tchat en bas.
 
+**Langue / Language** : français ou anglais, avec le bouton « Langue / Language »
+de l'onglet Compte. L'application démarre en anglais.
+
 ## Installation
 1. Copier `twitch3ds.3dsx` dans `/3ds/` sur la carte SD.
 2. Pour le son, le DSP doit avoir été extrait (menu Rosalina, *Dump DSP firmware*).

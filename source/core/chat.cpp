@@ -1,3 +1,4 @@
+#include "lang.hpp"
 #include "chat.hpp"
 #include "http.hpp"
 #include <algorithm>
@@ -92,7 +93,7 @@ void Chat::start(const std::string& channel, const std::string& login, const std
     incoming_.clear();
     outgoing_.clear();
     quit_ = false;
-    if (!worker_.start([this] { run(); })) system("Tchat : mémoire insuffisante");
+    if (!worker_.start([this] { run(); })) system(tr("Tchat : mémoire insuffisante", "Chat: out of memory"));
 }
 
 void Chat::stop() {
@@ -195,7 +196,7 @@ void Chat::run() {
                 pending.erase(0, end + 2);
                 ChatLine line;
                 if (m.command == "PING") sendAll(c, "PONG :tmi.twitch.tv\r\n", quit_);
-                else if (m.command == "366") { attempt = 0; system("Connecté au tchat de " + channel_); }
+                else if (m.command == "366") { attempt = 0; system(tr("Connecté au tchat de ", "Connected to the chat of ") + channel_); }
                 else if (m.command == "RECONNECT") ok = false;
                 else if (irc::display(m, line)) post(line);
             }
@@ -203,7 +204,7 @@ void Chat::run() {
         }
         curl_easy_cleanup(c);
         if (quit_) break;
-        system("Tchat déconnecté, nouvel essai...");
+        system(tr("Tchat déconnecté, nouvel essai...", "Chat disconnected, retrying..."));
         for (int i = 0; i < 30 && !quit_; i++) nap();
     }
 }

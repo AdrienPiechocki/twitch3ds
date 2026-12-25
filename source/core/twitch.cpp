@@ -1,3 +1,4 @@
+#include "lang.hpp"
 #include "twitch.hpp"
 #include <jansson.h>
 #include <algorithm>
@@ -49,7 +50,7 @@ bool gql(http::Client& h, const char* query, const char* variable, const std::st
     if (!r.ok()) { error = r.why(); return false; }
     Json j(r.body);
     json_t* d = get(j.root, "data");
-    if (!d || json_is_null(d)) { error = "Réponse inattendue de Twitch"; return false; }
+    if (!d || json_is_null(d)) { error = tr("Réponse inattendue de Twitch", "Unexpected reply from Twitch"); return false; }
     *data = json_incref(d);
     return true;
 }
@@ -86,7 +87,7 @@ bool fetchUser(http::Client& h, Session& s, std::string& error) {
     json_t* user = json_array_get(get(j.root, "data"), 0);
     s.login = str(user, "login");
     s.userId = str(user, "id");
-    if (s.login.empty()) { error = "Compte illisible"; return false; }
+    if (s.login.empty()) { error = tr("Compte illisible", "Unreadable account"); return false; }
     return true;
 }
 }
@@ -122,7 +123,7 @@ bool deviceStart(http::Client& h, const Session& s, DeviceCode& out, std::string
     out.url = str(j.root, "verification_uri");
     out.interval = num(j.root, "interval", 5);
     out.expires = num(j.root, "expires_in", 600);
-    if (out.device.empty() || out.user.empty()) { error = "Réponse inattendue de Twitch"; return false; }
+    if (out.device.empty() || out.user.empty()) { error = tr("Réponse inattendue de Twitch", "Unexpected reply from Twitch"); return false; }
     return true;
 }
 
@@ -150,7 +151,7 @@ bool refresh(http::Client& h, Session& s, std::string& error) {
                                  "&refresh_token=" + http::escape(s.refresh));
     if (!r.ok()) {
         error = apiMessage(r);
-        if (r.status == 400 || r.status == 401) { s.clear(); error = "Session expirée : reconnectez-vous"; }
+        if (r.status == 400 || r.status == 401) { s.clear(); error = tr("Session expirée : reconnectez-vous", "Session expired: log in again"); }
         return false;
     }
     Json j(r.body);
@@ -249,7 +250,7 @@ bool lookup(http::Client& h, const std::string& login, Channel& out, std::string
              "l", login, &data, error)) return false;
     Json owned(data);
     json_t* u = get(data, "user");
-    if (!u || json_is_null(u)) { error = "Chaîne introuvable"; return false; }
+    if (!u || json_is_null(u)) { error = tr("Chaîne introuvable", "Channel not found"); return false; }
     json_t* st = get(u, "stream");
     bool live = st && !json_is_null(st);
     out = {str(u, "login"), str(u, "displayName"), str(st, "title"), str(get(st, "game"), "displayName"),
@@ -324,15 +325,15 @@ bool stream(http::Client& h, const char* query, const char* variable, const std:
     Json owned(data);
     json_t* t = get(data, field);
     std::string token = str(t, "value"), sig = str(t, "signature");
-    if (token.empty()) { error = "Lecture refusée par Twitch"; return false; }
+    if (token.empty()) { error = tr("Lecture refusée par Twitch", "Playback refused by Twitch"); return false; }
     http::Response r = h.request("https://usher.ttvnw.net/" + path + http::escape(value) +
                                  ".m3u8?allow_source=true&allow_audio_only=true&sig=" + http::escape(sig) +
                                  "&token=" + http::escape(token));
     if (r.status == 404) { error = missing; return false; }
-    if (r.status == 403) { error = "Réservé aux abonnés ou à certaines régions"; return false; }
+    if (r.status == 403) { error = tr("Réservé aux abonnés ou à certaines régions", "Subscribers only or region-locked"); return false; }
     if (!r.ok()) { error = r.why(); return false; }
     url = pickVariant(r.body, audioOnly);
-    if (url.empty()) { error = audioOnly ? "Son indisponible" : "Pas de qualité 160p : essayez « Son seul »"; return false; }
+    if (url.empty()) { error = audioOnly ? tr("Son indisponible", "Audio unavailable") : tr("Pas de qualité 160p : essayez « Son seul »", "No 160p quality: try \"Audio only\""); return false; }
     return true;
 }
 }
@@ -341,13 +342,13 @@ bool playlistUrl(http::Client& h, const std::string& login, bool audioOnly, std:
     return stream(h, "query($l:String!){streamPlaybackAccessToken(channelName:$l,params:{platform:\"web\","
                      "playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}",
                   "l", login, "streamPlaybackAccessToken", "api/channel/hls/", audioOnly, url, error,
-                  "La chaîne n'est pas en direct");
+                  tr("La chaîne n'est pas en direct", "The channel is not live"));
 }
 
 bool vodPlaylistUrl(http::Client& h, const std::string& id, bool audioOnly, std::string& url, std::string& error) {
     return stream(h, "query($i:ID!){videoPlaybackAccessToken(id:$i,params:{platform:\"web\","
                      "playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}",
-                  "i", id, "videoPlaybackAccessToken", "vod/", audioOnly, url, error, "Vidéo introuvable");
+                  "i", id, "videoPlaybackAccessToken", "vod/", audioOnly, url, error, tr("Vidéo introuvable", "Video not found"));
 }
 
 bool vods(http::Client& h, const std::string& login, std::vector<Vod>& out, std::string& error) {

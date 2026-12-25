@@ -1,3 +1,4 @@
+#include "lang.hpp"
 #include "player.hpp"
 #include "http.hpp"
 #include "log.hpp"
@@ -9,8 +10,9 @@
 
 namespace {
 const size_t kMaxFrames = 6;           // images décodées en attente
-const double kMaxBuffered = 14.0;       // secondes de paquets en mémoire
-const double kStartBuffered = 5.0;      // avant de (re)lancer la lecture
+const double kMaxBuffered = 20.0;       // secondes de paquets en mémoire
+const double kStartBuffered = 6.0;      // avant de lancer la lecture
+const double kResumeBuffered = 10.0;    // après une coupure : repartir avec plus d'avance
 const double kMaxAudio = 30.0;         // au-delà, la vidéo ne suit plus : on jette du son
 
 void sleepMs(int ms) {
@@ -60,12 +62,12 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
     length_ = 0;
     audioOnly_ = audioOnly;
     quit_ = failed_ = ended_ = false;
-    dropped_ = segments_ = decoded_ = decodeErrors_ = 0;
+    dropped_ = segments_ = decoded_ = decodeErrors_ = underruns_ = 0;
     logf("lecture %s %s%s depuis %.0f s", vod ? "vod" : "direct", target.c_str(), audioOnly ? " (son seul)" : "", offset);
     ready_ = false;
     lastAudioPts_ = 0;
     nextPts_[0] = nextPts_[1] = 0;
-    setStatus("Connexion...");
+    setStatus(tr("Connexion...", "Connecting..."));
     {
         Lock lock(audioMutex_);
         audioContext_ = openCodec(AV_CODEC_ID_AAC, 1);
@@ -74,7 +76,7 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
     running_ = true;
     if (!audioContext_ || !audioFrame_ || !net_.start([this] { network(); }, true) ||
         (!audioOnly_ && !video_.start([this] { videoDecode(); })))
-        setStatus("Mémoire insuffisante", true);
+        setStatus(tr("Mémoire insuffisante", "Out of memory"), true);
 }
 
 void Player::stop() {
@@ -123,6 +125,11 @@ std::string Player::details() {
     return out;
 }
 
+double Player::buffered() {
+    Lock lock(mutex_);
+    return seconds(audioOnly_ ? audioPackets_ : videoPackets_);
+}
+
 double Player::primaryBuffered() {
     Lock lock(mutex_);
     while (!audioOnly_ && seconds(audioPackets_) > kMaxAudio) {
@@ -136,7 +143,7 @@ double Player::primaryBuffered() {
 http::Response Player::download(http::Client& client, const std::string& url) {
     // Avant le premier segment, l'écran montre la progression.
     if (!segments_) {
-        setStatus("Segment vidéo...");
+        setStatus(tr("Segment vidéo...", "Video segment..."));
         downloading_ = &client;
     }
     std::string data;
@@ -170,10 +177,14 @@ bool Player::ready() {
     Lock lock(mutex_);
     std::deque<Packet>& q = audioOnly_ ? audioPackets_ : videoPackets_;
     double buffered = seconds(q);
-    if (!ready_ && (buffered >= kStartBuffered || (ended_ && !q.empty()))) ready_ = true;
+    double wanted = underruns_ ? kResumeBuffered : kStartBuffered;
+    if (!ready_ && (buffered >= wanted || (ended_ && !q.empty()))) ready_ = true;
     else if (ready_ && q.empty() && (audioOnly_ || frames_.empty())) {
         ready_ = false;
-        if (!ended_) logf("file vide : mise en memoire (%d segments recus)", segments_.load());
+        if (!ended_) {
+            underruns_++;
+            logf("file vide : mise en memoire (%d segments recus, %d Ko/s)", segments_.load(), rate_.load());
+        }
     }
     return ready_;
 }
@@ -182,11 +193,12 @@ void Player::network() {
     http::Client client;
     if (vod_) { vodNetwork(client); return; }
     std::string url, error;
-    setStatus("Adresse du stream...");
+    setStatus(tr("Adresse du stream...", "Stream address..."));
     if (!twitch::playlistUrl(client, target_, audioOnly_, url, error)) { setStatus(error, true); return; }
-    setStatus("Liste des segments...");
+    setStatus(tr("Liste des segments...", "Segment list..."));
     long long next = -1;
-    int failures = 0, idle = 0;
+    int failures = 0;
+    time_t lastData = time(nullptr);
     std::vector<twitch::Segment> segments;
     while (!quit_) {
         http::Response list = client.request(url, {}, "", &quit_);
@@ -194,8 +206,8 @@ void Player::network() {
         bool ended = false;
         if (list.ok()) twitch::parseMedia(list.body, segments, ended);
         if (!list.ok() || segments.empty()) {
-            if (list.status == 404) { setStatus("Le stream est terminé", true); ended_ = true; return; }
-            if (++failures > 5) { setStatus("Réseau : " + list.why(), true); return; }
+            if (list.status == 404) { setStatus(tr("Le stream est terminé", "The stream has ended"), true); ended_ = true; return; }
+            if (++failures > 5) { setStatus(std::string(tr("Réseau : ", "Network: ")) + list.why(), true); return; }
             for (int i = 0; i < 20 && !quit_; i++) sleepMs(100);
             continue;
         }
@@ -204,10 +216,9 @@ void Player::network() {
             {
             double ahead = 0;
             size_t i = segments.size();
-            while (i > 0 && ahead < 10) ahead += segments[--i].duration;
+            while (i > 0 && ahead < 18) ahead += segments[--i].duration;
             next = segments[i].sequence;
         }
-        bool got = false;
         for (const twitch::Segment& s : segments) {
             if (quit_ || s.sequence < next) continue;
             while (!quit_ && primaryBuffered() >= kMaxBuffered) sleepMs(100);
@@ -215,34 +226,35 @@ void Player::network() {
             http::Response seg = download(client, twitch::resolve(url, s.url));
             if (quit_) break;
             if (!seg.ok()) {
-                if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
+                if (++failures > 5) { setStatus(std::string(tr("Réseau : ", "Network: ")) + seg.why(), true); return; }
                 break;
             }
             failures = 0;
             next = s.sequence + 1;
-            got = true;
-            if (!demux(seg.body, quit_)) { setStatus("Vidéo illisible", true); return; }
+            lastData = time(nullptr);
+            if (!demux(seg.body, quit_)) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
             segments_++;
             setStatus("");
         }
         if (ended) { ended_ = true; return; }
-        idle = got ? 0 : idle + 1;
-        if (idle > 20) { setStatus("Le stream est terminé", true); ended_ = true; return; }
-        for (int i = 0; i < 20 && !quit_; i++) sleepMs(100);
+        if (time(nullptr) - lastData > 40) { setStatus(tr("Le stream est terminé", "The stream has ended"), true); ended_ = true; return; }
+        // Quand la réserve est basse, la liste est relue sans attendre.
+        int pause = primaryBuffered() > 8 ? 15 : 3;
+        for (int i = 0; i < pause && !quit_; i++) sleepMs(100);
     }
 }
 
 void Player::vodNetwork(http::Client& client) {
     std::string url, error;
     if (!twitch::vodPlaylistUrl(client, target_, audioOnly_, url, error)) { setStatus(error, true); return; }
-    setStatus("Liste des segments...");
+    setStatus(tr("Liste des segments...", "Segment list..."));
     std::vector<twitch::Segment> segments;
     for (int attempt = 0; segments.empty() && !quit_; attempt++) {
         http::Response list = client.request(url, {}, "", &quit_);
         bool ended;
         if (list.ok()) twitch::parseMedia(list.body, segments, ended);
         if (segments.empty()) {
-            if (attempt >= 3) { setStatus("Réseau : " + list.why(), true); return; }
+            if (attempt >= 3) { setStatus(std::string(tr("Réseau : ", "Network: ")) + list.why(), true); return; }
             sleepMs(1000);
         }
     }
@@ -269,7 +281,7 @@ void Player::vodNetwork(http::Client& client) {
             seg = download(client, address.replace(muted, 8, "-muted"));
         if (quit_) break;
         if (!seg.ok()) {
-            if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
+            if (++failures > 5) { setStatus(std::string(tr("Réseau : ", "Network: ")) + seg.why(), true); return; }
             sleepMs(1000);
             continue;
         }
@@ -278,7 +290,7 @@ void Player::vodNetwork(http::Client& client) {
             Lock lock(mutex_);
             base_ = start;
         }
-        if (!demux(seg.body, quit_)) { setStatus("Vidéo illisible", true); return; }
+        if (!demux(seg.body, quit_)) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
         first = false;
         segments_++;
         setStatus("");
@@ -358,7 +370,7 @@ void Player::videoDecode() {
     AVCodecContext* c = openCodec(AV_CODEC_ID_H264, 2);
     AVFrame* frame = av_frame_alloc();
     logf("decodeur video %s, %d fils", c ? "ouvert" : "REFUSE", c ? c->thread_count : 0);
-    if (!c || !frame) setStatus("Décodeur vidéo indisponible", true);
+    if (!c || !frame) setStatus(tr("Décodeur vidéo indisponible", "Video decoder unavailable"), true);
     int sent = 0;
     while (c && frame && !quit_) {
         AVPacket* packet = nullptr;
@@ -372,7 +384,7 @@ void Player::videoDecode() {
         if (!packet) { sleepMs(4); continue; }
         int result = avcodec_send_packet(c, packet);
         if (result < 0 && !decodeErrors_++) logf("decodage video : erreur %d", result);
-        if (++sent == 150 && !decoded_) setStatus("Décodeur vidéo : aucune image", true);
+        if (++sent == 150 && !decoded_) setStatus(tr("Décodeur vidéo : aucune image", "Video decoder: no picture"), true);
         if (result == 0) {
             while (avcodec_receive_frame(c, frame) == 0) {
                 if (!decoded_++) logf("premiere image %dx%d", frame->width, frame->height);
