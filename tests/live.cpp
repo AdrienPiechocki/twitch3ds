@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <unistd.h>
 #include "chat.hpp"
+#include "emotes.hpp"
+#include "log.hpp"
 #include "http.hpp"
 #include "player.hpp"
 #include "twitch.hpp"
@@ -23,6 +25,11 @@ static void offline() {
     irc::Message m = irc::parse("@color=#FF0000;display-name=Zoé :zoe!zoe@zoe.tmi.twitch.tv PRIVMSG #x :salut : ça va");
     ChatLine l;
     assert(irc::display(m, l) && l.name == "Zoé" && l.text == "salut : ça va" && l.color == 0xff0000);
+    m = irc::parse("@emotes=25:2-6,8-12/bad!:0-1 :a!a@a PRIVMSG #x :é Kappa Kappa");
+    assert(irc::display(m, l) && l.emotes.size() == 2 && l.emotes[0].id == "25");
+    assert(l.text.substr(l.emotes[0].begin, l.emotes[0].end - l.emotes[0].begin) == "Kappa" && l.emotes[1].begin == 9);
+    m = irc::parse("@emotes=25:40-44 :a!a@a PRIVMSG #x :court");
+    assert(irc::display(m, l) && l.emotes.empty());
     assert(irc::parse("PING :tmi.twitch.tv").command == "PING");
     assert(!irc::display(irc::parse(""), l));
     std::vector<twitch::Channel> live{{"b", "B", "", "", 5}}, off;
@@ -39,6 +46,17 @@ int main(int argc, char** argv) {
     offline();
     if (argc < 2) return 0;
     http::init(argv[1]);
+    logOpen("live.log");
+    {
+        EmoteLoader loader;
+        loader.start();
+        for (const char* id : {"25", "354", "emotesv2_dcd06b30a5c24f6eb871e8f5edbd44f7"}) loader.request(id);
+        EmoteImage image;
+        for (int i = 0, got = 0; i < 400 && got < 3; i++) {
+            if (loader.next(image)) { got++; printf("emoticone %s : %dx%d\n", image.id.c_str(), image.width, image.height); }
+            usleep(50000);
+        }
+    }
     http::Client h;
     std::vector<twitch::Channel> top;
     std::string error;

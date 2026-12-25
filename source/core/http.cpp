@@ -1,5 +1,8 @@
 #include "http.hpp"
 #include <curl/curl.h>
+#ifdef __3DS__
+#include <sys/socket.h>
+#endif
 
 namespace http {
 namespace {
@@ -13,8 +16,24 @@ size_t onData(char* p, size_t size, size_t n, void* user) {
     return size * n;
 }
 
-int onProgress(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    auto* cancel = static_cast<const std::atomic<bool>*>(user);
+#ifdef __3DS__
+// La fenêtre de réception par défaut de la console limite le débit.
+int onSocket(void*, curl_socket_t fd, curlsocktype) {
+    int size = 64 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    return CURL_SOCKOPT_OK;
+}
+#endif
+
+struct Progress {
+    const std::atomic<bool>* cancel;
+    std::atomic<size_t>* received;
+};
+
+int onProgress(void* user, curl_off_t, curl_off_t now, curl_off_t, curl_off_t) {
+    Progress* progress = static_cast<Progress*>(user);
+    progress->received->store(size_t(now));
+    const std::atomic<bool>* cancel = progress->cancel;
     return cancel && cancel->load() ? 1 : 0;
 }
 }
@@ -62,13 +81,18 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 64L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 15L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 16 * 1024L);
+    curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 32 * 1024L);
     curl_easy_setopt(c, CURLOPT_ERRORBUFFER, err);
+#ifdef __3DS__
+    curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, onSocket);
+#endif
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onData);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &res.body);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, onProgress);
-    curl_easy_setopt(c, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool>*>(cancel));
+    Progress progress{cancel, &received_};
+    received_ = 0;
+    curl_easy_setopt(c, CURLOPT_XFERINFODATA, &progress);
     if (!gCa.empty()) curl_easy_setopt(c, CURLOPT_CAINFO, gCa.c_str());
     curl_slist* list = nullptr;
     for (const std::string& h : headers) list = curl_slist_append(list, h.c_str());
@@ -76,6 +100,11 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     if (!post.empty()) curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, post.c_str());
     CURLcode rc = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &res.status);
+    curl_off_t total = 0, connect = 0;
+    curl_easy_getinfo(c, CURLINFO_TOTAL_TIME_T, &total);
+    curl_easy_getinfo(c, CURLINFO_APPCONNECT_TIME_T, &connect);
+    res.totalMs = int(total / 1000);
+    res.connectMs = int(connect / 1000);
     if (rc == CURLE_PEER_FAILED_VERIFICATION)
         res.error = "Certificat refusé : vérifiez la date de la console";
     else if (rc != CURLE_OK)

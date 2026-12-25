@@ -29,6 +29,7 @@ public:
     // Assez de données pour jouer (avec hystérésis).
     bool ready();
     std::string status();   // vide quand tout va bien
+    std::string details();  // état des files, pour le diagnostic
     bool failed() const { return failed_; }
 
     // Son : décode le paquet suivant en stéréo 16 bits. 0 s'il n'y a rien.
@@ -45,6 +46,8 @@ private:
     void network();
     void vodNetwork(http::Client& client);    void videoDecode();
     bool demux(const std::string& data, const std::atomic<bool>& quit);
+    http::Response download(http::Client& client, const std::string& url);
+    double primaryBuffered();
     void setStatus(const std::string& s, bool fatal = false);
     double seconds(std::deque<Packet>& q);
     void flush();
@@ -53,7 +56,8 @@ private:
     Worker net_, video_;
     Mutex mutex_, audioMutex_;
     std::atomic<bool> quit_{false}, failed_{false}, running_{false}, ended_{false};
-    std::atomic<int> dropped_{0};
+    std::atomic<int> dropped_{0}, segments_{0}, decoded_{0}, decodeErrors_{0}, rate_{0};
+    std::atomic<http::Client*> downloading_{nullptr};
     std::deque<Packet> videoPackets_, audioPackets_;
     std::deque<AVFrame*> frames_;
     std::string target_, status_;

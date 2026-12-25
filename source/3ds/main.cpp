@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <string>
@@ -13,6 +14,8 @@
 #include <vector>
 
 #include "chat.hpp"
+#include "emotes.hpp"
+#include "log.hpp"
 #include "http.hpp"
 #include "player.hpp"
 #include "sync.hpp"
@@ -38,8 +41,8 @@ extern "C" int __wrap___syscall_thread_create(void** thread, void* (*func)(void*
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     int core = (gThreadsMade++ & 1) ? 1 : 0;
     ThreadFunc entry = reinterpret_cast<ThreadFunc>(func);
-    Thread t = threadCreate(entry, arg, 96 * 1024, prio, core, false);
-    if (!t && core == 1) t = threadCreate(entry, arg, 96 * 1024, prio, 0, false);
+    Thread t = threadCreate(entry, arg, 128 * 1024, prio, core, false);
+    if (!t && core == 1) t = threadCreate(entry, arg, 128 * 1024, prio, 0, false);
     if (!t) return 12;
     *thread = t;
     return 0;
@@ -181,21 +184,24 @@ size_t utf8Next(const std::string& s, size_t i) {
     return i;
 }
 
+// Largeurs des caractères mémorisées : mesurer chacun à chaque image coûte trop.
+float glyphWidth(const std::string& glyph) {
+    static std::unordered_map<std::string, float> widths;
+    auto found = widths.find(glyph);
+    if (found == widths.end()) {
+        if (widths.size() > 1024) widths.clear();
+        found = widths.emplace(glyph, textWidth(glyph, 1.0f)).first;
+    }
+    return found->second;
+}
+
 // Nombre d'octets de s qui tiennent dans la largeur (au moins un caractère).
 size_t fit(const std::string& s, float scale, float width) {
-    // Largeurs des caractères mémorisées : mesurer chacun à chaque image coûte trop.
-    static std::unordered_map<std::string, float> widths;
     size_t end = 0;
     float used = 0;
     while (end < s.size()) {
         size_t next = utf8Next(s, end);
-        std::string glyph = s.substr(end, next - end);
-        auto found = widths.find(glyph);
-        if (found == widths.end()) {
-            if (widths.size() > 1024) widths.clear();
-            found = widths.emplace(glyph, textWidth(glyph, 1.0f)).first;
-        }
-        used += found->second * scale;
+        used += glyphWidth(s.substr(end, next - end)) * scale;
         if (used > width && end) break;
         end = next;
     }
@@ -226,6 +232,86 @@ struct Button {
         text(label, x + std::max(3.0f, (w - tw) / 2), y + (h - 30 * scale) / 2, scale, kWhite);
     }
 };
+
+// --- Émoticônes ------------------------------------------------------------
+const size_t kMaxEmotes = 96;
+const float kEmoteSize = 15, kEmoteRoom = 17;
+
+struct Emotes {
+    struct Entry {
+        C3D_Tex tex;
+        Tex3DS_SubTexture sub;
+        int width = 0, height = 0;
+        bool asked = false;
+        unsigned used = 0;
+    };
+    std::unordered_map<std::string, Entry> cache;
+    EmoteLoader loader;
+    unsigned frame = 0;
+
+    void draw(const std::string& id, float x, float y) {
+        Entry& e = cache[id];
+        e.used = frame;
+        if (!e.width) {
+            if (!e.asked) e.asked = loader.request(id);
+            box(x + 4, y + 5, 7, 7, kPanel);
+            return;
+        }
+        C2D_Image image{&e.tex, &e.sub};
+        float scale = std::min(1.0f, std::min(kEmoteSize / e.height, kEmoteRoom / e.width));
+        C2D_DrawImageAt(image, x, y, 0.5f, nullptr, scale, scale);
+    }
+
+    // À appeler quand le GPU est au repos (juste après C3D_FrameBegin).
+    void update() {
+        frame++;
+        EmoteImage image;
+        if (!loader.next(image) || !image.width) return;
+        while (cache.size() > kMaxEmotes) {
+            auto oldest = cache.end();
+            for (auto it = cache.begin(); it != cache.end(); ++it)
+                if (it->second.used + 1 < frame && (oldest == cache.end() || it->second.used < oldest->second.used))
+                    oldest = it;
+            if (oldest == cache.end()) break;
+            if (oldest->second.width) C3D_TexDelete(&oldest->second.tex);
+            cache.erase(oldest);
+        }
+        Entry& e = cache[image.id];
+        if (e.width || !C3D_TexInit(&e.tex, 32, 32, GPU_RGBA8)) return;
+        C3D_TexSetFilter(&e.tex, GPU_LINEAR, GPU_LINEAR);
+        u32* out = static_cast<u32*>(e.tex.data);
+        memset(out, 0, 32 * 32 * 4);
+        for (int y = 0; y < image.height; y++)
+            for (int x = 0; x < image.width; x++) {
+                // La mémoire des textures est rangée par blocs de 8x8 en ordre de Morton.
+                unsigned m = 0;
+                for (int bit = 0; bit < 3; bit++) m |= (((x >> bit) & 1) << (2 * bit)) | (((y >> bit) & 1) << (2 * bit + 1));
+                const unsigned char* p = &image.rgba[(y * image.width + x) * 4];
+                out[((y >> 3) * 4 + (x >> 3)) * 64 + m] = (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3];
+            }
+        C3D_TexFlush(&e.tex);
+        e.width = image.width;
+        e.height = image.height;
+        e.sub = {u16(image.width), u16(image.height), 0.0f, 1.0f, image.width / 32.0f, 1.0f - image.height / 32.0f};
+        e.used = frame;
+    }
+
+    void clear() {
+        for (auto& item : cache)
+            if (item.second.width) C3D_TexDelete(&item.second.tex);
+        cache.clear();
+    }
+} gEmotes;
+
+float cachedWidth(const std::string& s, float scale) {
+    float total = 0;
+    for (size_t i = 0; i < s.size();) {
+        size_t next = utf8Next(s, i);
+        total += glyphWidth(s.substr(i, next - i)) * scale;
+        i = next;
+    }
+    return total;
+}
 
 // --- Clavier et fichiers ---------------------------------------------------
 double gLastLoop = 0;
@@ -282,9 +368,15 @@ struct Jobs {
 // --- Application -----------------------------------------------------------
 enum Tab { kFollowed, kTop, kSearch, kAccount, kTabs };
 
+struct Piece {
+    float x;
+    std::string text, emote;  // l'un des deux
+};
+
 struct Row {
-    std::string name, text;
+    std::string name;
     unsigned color;  // couleur du nom ; 0 : ligne système
+    std::vector<Piece> pieces;
 };
 
 struct App {
@@ -443,32 +535,74 @@ struct App {
 
     void write() {
         if (!gChat.canSend()) {
-            addChat({"", "Connectez-vous (onglet Compte) pour écrire", 0});
+            addChat({"", "Connectez-vous (onglet Compte) pour écrire", 0, {}});
             return;
         }
         std::string s = keyboard("Message", "", 500);
         if (!trim(s).empty()) gChat.send(s);
     }
 
-    // Découpe un message en lignes de la largeur de l'écran.
+    // Découpe un message en lignes de la largeur de l'écran, émoticônes comprises.
     void addChat(const ChatLine& line) {
-        const float scale = 0.45f, width = 310;
+        const float scale = 0.45f, right = 316;
         std::string name = line.name.empty() ? "" : line.name + " : ";
-        std::string rest = line.text;
-        float room = width - (name.empty() ? 0 : textWidth(name, scale));
-        bool first = true;
-        do {
-            size_t n = rest.empty() ? 0 : fit(rest, scale, std::max(room, 20.0f));
-            if (n < rest.size()) {
-                size_t space = rest.rfind(' ', n);
-                if (space != std::string::npos && space > 0) n = space;
-            }
-            chat.push_back({first ? name : "", rest.substr(0, n), line.name.empty() ? 0 : line.color});
+        float space = glyphWidth(" ") * scale;
+        float x = 5 + (name.empty() ? 0 : cachedWidth(name, scale));
+        Row row{name, line.name.empty() ? 0 : line.color, {}};
+        std::string run;  // texte en cours d'assemblage
+        float runX = x;
+        auto flush = [&]() {
+            if (!run.empty()) row.pieces.push_back({runX, run, ""});
+            run.clear();
+        };
+        auto newLine = [&]() {
+            flush();
+            chat.push_back(row);
             if (chatScroll) chatScroll++;
-            rest = trim(rest.substr(n));
-            first = false;
-            room = width;
-        } while (!rest.empty());
+            row = Row{"", row.color, {}};
+            x = 5;
+        };
+        auto word = [&](std::string w) {
+            while (!w.empty()) {
+                float width = cachedWidth(w, scale);
+                if (x + width <= right) {
+                    if (run.empty()) runX = x;
+                    run += w;
+                    x += width;
+                    break;
+                }
+                if (x > 5 && width <= right - 5) { newLine(); continue; }
+                size_t n = fit(w, scale, std::max(right - x, 20.0f));  // mot trop long
+                if (run.empty()) runX = x;
+                run += w.substr(0, n);
+                w.erase(0, n);
+                newLine();
+            }
+        };
+        size_t at = 0, emote = 0;
+        const std::string& t = line.text;
+        while (at < t.size()) {
+            if (emote < line.emotes.size() && line.emotes[emote].begin == at) {
+                flush();
+                if (x + kEmoteRoom > right) newLine();
+                row.pieces.push_back({x, "", line.emotes[emote].id});
+                x += kEmoteRoom;
+                at = line.emotes[emote++].end;
+                continue;
+            }
+            size_t limit = emote < line.emotes.size() ? line.emotes[emote].begin : t.size();
+            if (t[at] == ' ') {
+                if (!run.empty()) run += ' ';
+                x += space;
+                at++;
+                continue;
+            }
+            size_t end = std::min(t.find(' ', at), limit);
+            if (end == std::string::npos || end <= at) end = limit > at ? limit : t.size();
+            word(t.substr(at, end - at));
+            at = end;
+        }
+        if (!row.name.empty() || !row.pieces.empty() || !run.empty()) newLine();
         while (chat.size() > 120) chat.pop_front();
     }
 
@@ -708,6 +842,12 @@ struct App {
         if (status.empty() && !gPlayer.ready()) status = gPlayer.ended() ? "Fin de la vidéo" : "Mise en mémoire...";
         if (paused) status = "Pause";
         if (status.empty() && audioOnly) status = "Son seul";
+        static double waiting = 0;
+        if (status.empty() || gPlayer.ready() || paused) waiting = now();
+        if (showMemory || now() - waiting > 8) {
+            box(0, 192, 400, 18, 0x000000);
+            text(gPlayer.details(), 8, 194, 0.42f, kGrey);
+        }
         if (!status.empty()) {
             box(0, 210, 400, 30, 0x000000);
             text(ellipsis(status, 0.55f, 388), 8, 216, 0.55f, kWhite);
@@ -808,14 +948,15 @@ struct App {
             float y = 33;
             for (int i = std::max(0, end - lines); i < end; i++, y += 15.8f) {
                 const Row& r = chat[i];
-                float x = 5;
                 if (!r.name.empty()) {
                     // Les couleurs très sombres seraient illisibles sur ce fond.
                     unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-                    text(r.name, x, y, 0.45f, light < 200 ? kAccent : c);
-                    x += textWidth(r.name, 0.45f);
+                    text(r.name, 5, y, 0.45f, light < 200 ? kAccent : c);
                 }
-                text(r.text, x, y, 0.45f, r.color ? kWhite : kGrey);
+                for (const Piece& p : r.pieces) {
+                    if (p.emote.empty()) text(p.text, p.x, y, 0.45f, r.color ? kWhite : kGrey);
+                    else gEmotes.draw(p.emote, p.x, y);
+                }
             }
             box(0, 0, 320, 30, kBack);
             kBackButton.draw("<", false, 0.55f);
@@ -867,7 +1008,7 @@ int main() {
     romfsInit();
     mkdir("sdmc:/3ds", 0777);
     mkdir(kDir, 0777);
-    const u32 kSocSize = 0x80000;
+    const u32 kSocSize = 0x100000;
     u32* soc = static_cast<u32*>(memalign(0x1000, kSocSize));
     bool network = soc && R_SUCCEEDED(socInit(soc, kSocSize));
     sslcInit(0);  // source d'aléa de mbedTLS
@@ -890,6 +1031,11 @@ int main() {
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     gAudio.thread = threadCreate(audioThread, nullptr, 64 * 1024, prio - 1, -2, false);
+
+    logOpen(std::string(kDir) + "/log.txt");
+    logf("demarrage : memoire %lu Ko, lineaire libre %lu Ko, DSP %d", (unsigned long)(envGetHeapSize() / 1024),
+         (unsigned long)(linearSpaceFree() / 1024), gAudio.dsp);
+    gEmotes.loader.start();
 
     static App app;
     app.session.load(kSessionFile);
@@ -933,6 +1079,7 @@ int main() {
 
         C2D_TextBufClear(gText);
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        gEmotes.update();
         C2D_TargetClear(top, rgb(0x000000));
         C2D_SceneBegin(top);
         app.drawTop();
@@ -949,6 +1096,8 @@ int main() {
     }
     gChat.stop();
     gPlayer.stop();
+    gEmotes.loader.stop();
+    gEmotes.clear();
     while (gJobs.busy) {
         gJobs.poll();
         svcSleepThread(10000000);

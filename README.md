@@ -50,7 +50,13 @@ Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
   proposent pas cette qualité : seul le son est alors possible.
 - La lecture utilise l'interface interne du site web : Twitch ne l'autorise pas
   officiellement aux applications tierces et peut la casser à tout moment.
-- Les publicités sont diffusées. Pas d'émoticônes en images.
+- Les publicités sont diffusées.
+- Émoticônes Twitch affichées (images fixes). Celles des extensions BTTV, 7TV et
+  FFZ restent en texte, comme celles de vos propres messages.
+
+## En cas de problème
+`/3ds/twitch3ds/log.txt` note les étapes de la dernière utilisation (sans jetons
+ni mot de passe).
 
 ## Compiler
 `make docker` (FFmpeg 7.1.1 est téléchargé et compilé la première fois).

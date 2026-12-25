@@ -1,5 +1,6 @@
 #include "chat.hpp"
 #include "http.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -38,13 +39,44 @@ Message parse(const std::string& line) {
     return m;
 }
 
+// Tag « emotes » : id:début-fin,début-fin/id:... (positions en caractères).
+static void parseEmotes(const std::string& tag, const std::string& text, std::vector<Emote>& out) {
+    std::vector<size_t> at;  // octet de début de chaque caractère
+    for (size_t i = 0; i < text.size(); i++)
+        if ((text[i] & 0xc0) != 0x80) at.push_back(i);
+    at.push_back(text.size());
+    size_t group = 0;
+    while (group < tag.size()) {
+        size_t next = tag.find('/', group);
+        if (next == std::string::npos) next = tag.size();
+        size_t colon = tag.find(':', group);
+        if (colon < next) {
+            std::string id = tag.substr(group, colon - group);
+            bool safe = !id.empty() && id.size() < 64 &&
+                        std::all_of(id.begin(), id.end(), [](char c) { return isalnum((unsigned char)c) || c == '_'; });
+            for (size_t p = colon + 1; safe && p < next;) {
+                char* rest = nullptr;
+                unsigned long a = strtoul(tag.c_str() + p, &rest, 10);
+                if (*rest != '-') break;
+                unsigned long b = strtoul(rest + 1, &rest, 10);
+                if (a <= b && b + 1 < at.size()) out.push_back({at[a], at[b + 1], id});
+                p = size_t(rest - tag.c_str()) + 1;
+            }
+        }
+        group = next + 1;
+    }
+    std::sort(out.begin(), out.end(), [](const Emote& a, const Emote& b) { return a.begin < b.begin; });
+}
+
 bool display(const Message& m, ChatLine& out) {
-    if (m.command == "NOTICE" && m.params.size() > 1) { out = {"", m.params.back(), 0}; return true; }
+    out.emotes.clear();
+    if (m.command == "NOTICE" && m.params.size() > 1) { out = {"", m.params.back(), 0, {}}; return true; }
     if (m.command != "PRIVMSG" || m.params.size() < 2) return false;
     out.name = m.tag("display-name");
     if (out.name.empty()) out.name = m.prefix.substr(0, m.prefix.find('!'));
     out.text = m.params[1];
     if (out.text.compare(0, 8, "\x01" "ACTION ") == 0) out.text = out.text.substr(8, out.text.size() - 9);
+    parseEmotes(m.tag("emotes"), out.text, out.emotes);
     std::string color = m.tag("color");
     out.color = color.size() == 7 ? unsigned(strtoul(color.c_str() + 1, nullptr, 16)) : 0x9146ff;
     if (!out.color) out.color = 0x9146ff;
@@ -149,7 +181,7 @@ void Chat::run() {
             }
             for (const std::string& text : out) {
                 if (!sendAll(c, "PRIVMSG #" + channel_ + " :" + text + "\r\n", quit_)) { ok = false; break; }
-                post({login_, text, 0x9146ff});  // Twitch ne renvoie pas nos messages
+                post({login_, text, 0x9146ff, {}});  // Twitch ne renvoie pas nos messages
             }
             char buf[2048];
             size_t n = 0;

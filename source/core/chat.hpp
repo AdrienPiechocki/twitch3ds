@@ -5,9 +5,15 @@
 #include <vector>
 #include "sync.hpp"
 
+struct Emote {
+    size_t begin, end;  // position en octets dans le texte
+    std::string id;
+};
+
 struct ChatLine {
     std::string name, text;
     unsigned color = 0;  // 0xRRGGBB ; 0 : message du système
+    std::vector<Emote> emotes;
 };
 
 namespace irc {
@@ -33,7 +39,7 @@ public:
 private:
     void run();
     void post(const ChatLine& line);
-    void system(const std::string& text) { post({"", text, 0}); }
+    void system(const std::string& text) { post({"", text, 0, {}}); }
     Worker worker_;
     Mutex mutex_;
     std::atomic<bool> quit_{false};

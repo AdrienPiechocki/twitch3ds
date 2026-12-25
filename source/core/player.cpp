@@ -1,5 +1,6 @@
 #include "player.hpp"
 #include "http.hpp"
+#include "log.hpp"
 #include "twitch.hpp"
 #include <algorithm>
 #include <cmath>
@@ -8,8 +9,9 @@
 
 namespace {
 const size_t kMaxFrames = 6;           // images décodées en attente
-const double kMaxBuffered = 9.0;       // secondes de paquets en mémoire
-const double kStartBuffered = 2.0;
+const double kMaxBuffered = 14.0;       // secondes de paquets en mémoire
+const double kStartBuffered = 5.0;      // avant de (re)lancer la lecture
+const double kMaxAudio = 30.0;         // au-delà, la vidéo ne suit plus : on jette du son
 
 void sleepMs(int ms) {
 #ifdef __3DS__
@@ -58,7 +60,8 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
     length_ = 0;
     audioOnly_ = audioOnly;
     quit_ = failed_ = ended_ = false;
-    dropped_ = 0;
+    dropped_ = segments_ = decoded_ = decodeErrors_ = 0;
+    logf("lecture %s %s%s depuis %.0f s", vod ? "vod" : "direct", target.c_str(), audioOnly ? " (son seul)" : "", offset);
     ready_ = false;
     lastAudioPts_ = 0;
     nextPts_[0] = nextPts_[1] = 0;
@@ -69,7 +72,7 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
         audioFrame_ = av_frame_alloc();
     }
     running_ = true;
-    if (!audioContext_ || !audioFrame_ || !net_.start([this] { network(); }) ||
+    if (!audioContext_ || !audioFrame_ || !net_.start([this] { network(); }, true) ||
         (!audioOnly_ && !video_.start([this] { videoDecode(); })))
         setStatus("Mémoire insuffisante", true);
 }
@@ -97,13 +100,50 @@ void Player::flush() {
 
 void Player::setStatus(const std::string& s, bool fatal) {
     Lock lock(mutex_);
+    // Une erreur définitive ne doit pas être effacée par la suite.
+    if (failed_ && !fatal) return;
+    if (status_ != s && !s.empty()) logf("etat : %s", s.c_str());
     status_ = s;
     if (fatal) failed_ = true;
 }
 
 std::string Player::status() {
+    http::Client* client = downloading_;
+    size_t received = client && !segments_ ? client->received() : 0;
     Lock lock(mutex_);
+    if (received && !failed_) return status_ + " " + std::to_string(received / 1024) + " Ko";
     return status_;
+}
+
+std::string Player::details() {
+    Lock lock(mutex_);
+    char out[160];
+    snprintf(out, sizeof out, "segments %d  image %.1f s  son %.1f s  decodees %d  erreurs %d  %d Ko/s", segments_.load(),
+             seconds(videoPackets_), seconds(audioPackets_), decoded_.load(), decodeErrors_.load(), rate_.load());
+    return out;
+}
+
+double Player::primaryBuffered() {
+    Lock lock(mutex_);
+    while (!audioOnly_ && seconds(audioPackets_) > kMaxAudio) {
+        av_packet_free(&audioPackets_.front().packet);
+        audioPackets_.pop_front();
+    }
+    return seconds(audioOnly_ ? audioPackets_ : videoPackets_);
+}
+
+http::Response Player::download(http::Client& client, const std::string& url) {
+    // Avant le premier segment, l'écran montre la progression.
+    if (!segments_) {
+        setStatus("Segment vidéo...");
+        downloading_ = &client;
+    }
+    http::Response r = client.request(url, {}, "", &quit_);
+    downloading_ = nullptr;
+    logf("segment : http %ld, %u Ko en %d ms (connexion %d ms) %s", r.status, unsigned(r.body.size() / 1024),
+         r.totalMs, r.connectMs, r.error.c_str());
+    if (r.totalMs > 0) rate_ = int(r.body.size() / 1.024 / r.totalMs);
+    return r;
 }
 
 double Player::seconds(std::deque<Packet>& q) {
@@ -119,7 +159,10 @@ bool Player::ready() {
     std::deque<Packet>& q = audioOnly_ ? audioPackets_ : videoPackets_;
     double buffered = seconds(q);
     if (!ready_ && (buffered >= kStartBuffered || (ended_ && !q.empty()))) ready_ = true;
-    else if (ready_ && q.empty() && (audioOnly_ || frames_.empty())) ready_ = false;
+    else if (ready_ && q.empty() && (audioOnly_ || frames_.empty())) {
+        ready_ = false;
+        if (!ended_) logf("file vide : mise en memoire (%d segments recus)", segments_.load());
+    }
     return ready_;
 }
 
@@ -127,8 +170,9 @@ void Player::network() {
     http::Client client;
     if (vod_) { vodNetwork(client); return; }
     std::string url, error;
+    setStatus("Adresse du stream...");
     if (!twitch::playlistUrl(client, target_, audioOnly_, url, error)) { setStatus(error, true); return; }
-    setStatus("Mise en mémoire...");
+    setStatus("Liste des segments...");
     long long next = -1;
     int failures = 0, idle = 0;
     std::vector<twitch::Segment> segments;
@@ -145,21 +189,18 @@ void Player::network() {
         }
         // Au départ, ou après un long retard : on reprend près du direct.
         if (next < 0 || next < segments.front().sequence || next > segments.back().sequence + 3)
-            next = segments[segments.size() > 2 ? segments.size() - 2 : 0].sequence;
+            {
+            double ahead = 0;
+            size_t i = segments.size();
+            while (i > 0 && ahead < 10) ahead += segments[--i].duration;
+            next = segments[i].sequence;
+        }
         bool got = false;
         for (const twitch::Segment& s : segments) {
             if (quit_ || s.sequence < next) continue;
-            for (;;) {  // attend qu'il y ait de la place
-                double buffered;
-                {
-                    Lock lock(mutex_);
-                    buffered = std::max(seconds(audioPackets_), seconds(videoPackets_));
-                }
-                if (quit_ || buffered < kMaxBuffered) break;
-                sleepMs(100);
-            }
+            while (!quit_ && primaryBuffered() >= kMaxBuffered) sleepMs(100);
             if (quit_) break;
-            http::Response seg = client.request(twitch::resolve(url, s.url), {}, "", &quit_);
+            http::Response seg = download(client, twitch::resolve(url, s.url));
             if (quit_) break;
             if (!seg.ok()) {
                 if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
@@ -169,6 +210,7 @@ void Player::network() {
             next = s.sequence + 1;
             got = true;
             if (!demux(seg.body, quit_)) { setStatus("Vidéo illisible", true); return; }
+            segments_++;
             setStatus("");
         }
         if (ended) { ended_ = true; return; }
@@ -181,7 +223,7 @@ void Player::network() {
 void Player::vodNetwork(http::Client& client) {
     std::string url, error;
     if (!twitch::vodPlaylistUrl(client, target_, audioOnly_, url, error)) { setStatus(error, true); return; }
-    setStatus("Mise en mémoire...");
+    setStatus("Liste des segments...");
     std::vector<twitch::Segment> segments;
     for (int attempt = 0; segments.empty() && !quit_; attempt++) {
         http::Response list = client.request(url, {}, "", &quit_);
@@ -206,18 +248,13 @@ void Player::vodNetwork(http::Client& client) {
     int failures = 0;
     bool first = true;
     while (i < segments.size() && !quit_) {
-        double buffered;
-        {
-            Lock lock(mutex_);
-            buffered = std::max(seconds(audioPackets_), seconds(videoPackets_));
-        }
-        if (buffered >= kMaxBuffered) { sleepMs(100); continue; }
+        if (primaryBuffered() >= kMaxBuffered) { sleepMs(100); continue; }
         std::string address = twitch::resolve(url, segments[i].url);
-        http::Response seg = client.request(address, {}, "", &quit_);
+        http::Response seg = download(client, address);
         // Passages coupés pour droits musicaux : la version muette porte un autre nom.
         size_t muted = address.rfind("-unmuted");
         if (seg.status == 403 && muted != std::string::npos)
-            seg = client.request(address.replace(muted, 8, "-muted"), {}, "", &quit_);
+            seg = download(client, address.replace(muted, 8, "-muted"));
         if (quit_) break;
         if (!seg.ok()) {
             if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
@@ -231,6 +268,7 @@ void Player::vodNetwork(http::Client& client) {
         }
         if (!demux(seg.body, quit_)) { setStatus("Vidéo illisible", true); return; }
         first = false;
+        segments_++;
         setStatus("");
         i++;
     }
@@ -290,6 +328,10 @@ bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
         av_packet_unref(read);
     }
     av_packet_free(&read);
+    {
+        Lock lock(mutex_);
+        logf("demux %d : en file %u images, %u son", ok, unsigned(videoPackets_.size()), unsigned(audioPackets_.size()));
+    }
     if (fmt) avformat_close_input(&fmt);
     if (io) {
         av_freep(&io->buffer);
@@ -303,7 +345,9 @@ bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
 void Player::videoDecode() {
     AVCodecContext* c = openCodec(AV_CODEC_ID_H264, 2);
     AVFrame* frame = av_frame_alloc();
+    logf("decodeur video %s, %d fils", c ? "ouvert" : "REFUSE", c ? c->thread_count : 0);
     if (!c || !frame) setStatus("Décodeur vidéo indisponible", true);
+    int sent = 0;
     while (c && frame && !quit_) {
         AVPacket* packet = nullptr;
         {
@@ -314,8 +358,12 @@ void Player::videoDecode() {
             }
         }
         if (!packet) { sleepMs(4); continue; }
-        if (avcodec_send_packet(c, packet) == 0) {
+        int result = avcodec_send_packet(c, packet);
+        if (result < 0 && !decodeErrors_++) logf("decodage video : erreur %d", result);
+        if (++sent == 150 && !decoded_) setStatus("Décodeur vidéo : aucune image", true);
+        if (result == 0) {
             while (avcodec_receive_frame(c, frame) == 0) {
+                if (!decoded_++) logf("premiere image %dx%d", frame->width, frame->height);
                 AVFrame* out = av_frame_alloc();
                 if (!out) break;
                 av_frame_move_ref(out, frame);

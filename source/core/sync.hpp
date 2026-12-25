@@ -12,12 +12,13 @@ struct Mutex {
 };
 class Worker {
 public:
-    bool start(std::function<void()> fn) {
+    // urgent : passe avant les décodeurs (réseau, qui attend surtout les données).
+    bool start(std::function<void()> fn, bool urgent = false) {
         fn_ = std::move(fn);
         s32 prio = 0x30;
         svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
         // Priorité inférieure à l'interface : l'écran reste fluide pendant un chargement.
-        t_ = threadCreate(entry, this, 96 * 1024, prio + 1, -2, false);
+        t_ = threadCreate(entry, this, 192 * 1024, urgent ? prio : prio + 1, -2, false);
         return t_ != nullptr;
     }
     void join() {
@@ -37,7 +38,7 @@ private:
 using Mutex = std::mutex;
 class Worker {
 public:
-    bool start(std::function<void()> fn) { t_ = std::thread(std::move(fn)); return true; }
+    bool start(std::function<void()> fn, bool = false) { t_ = std::thread(std::move(fn)); return true; }
     void join() { if (t_.joinable()) t_.join(); }
 private:
     std::thread t_;

@@ -5,3 +5,4 @@ ffmpeg/
 *.elf
 tests/live_bin
 prototype/build/
+tests/live.log
