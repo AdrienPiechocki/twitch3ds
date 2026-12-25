@@ -15,6 +15,10 @@ static void offline() {
     std::string master = "#EXT-X-STREAM-INF:BANDWIDTH=900000,VIDEO=\"360p30\"\nhi\n#EXT-X-STREAM-INF:BANDWIDTH=230000,VIDEO=\"160p30\"\nlo\n#EXT-X-STREAM-INF:BANDWIDTH=160000,VIDEO=\"audio_only\"\nson\n";
     assert(twitch::pickVariant(master, false) == "lo" && twitch::pickVariant(master, true) == "son");
     assert(twitch::pickVariant("#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO=\"chunked\"\nx\n", false).empty());
+    assert(twitch::resolve("https://a.net/x/index.m3u8?q=/y", "3.ts") == "https://a.net/x/3.ts");
+    assert(twitch::resolve("https://a.net/x/i.m3u8", "/z/3.ts") == "https://a.net/z/3.ts");
+    assert(twitch::resolve("https://a.net/x", "https://b/3.ts") == "https://b/3.ts");
+    assert(twitch::duration(3723) == "1:02:03" && twitch::duration(65) == "1:05");
     assert(twitch::cleanLogin(" Foo_Bar/../9 ") == "foo_bar9");
     irc::Message m = irc::parse("@color=#FF0000;display-name=Zoé :zoe!zoe@zoe.tmi.twitch.tv PRIVMSG #x :salut : ça va");
     ChatLine l;
@@ -49,12 +53,19 @@ int main(int argc, char** argv) {
         Player p;
         p.start(top[0].login, mode == 1);
         int frames = 0, blocks = 0;
-        double clock = -1, first = -1;
+        double clock = -1, first = -1, played = 0;
+        int jumps = 0;
         short pcm[Player::kMaxSamples * 2];
         for (int i = 0; i < 2500 && !p.failed(); i++) {  // ~15 s, au rythme du son
             if (p.ready()) {
                 double pts;
-                if (p.decodeAudio(pcm, pts)) { blocks++; clock = pts; if (first < 0) first = pts; }
+                int n = p.decodeAudio(pcm, pts);
+                if (n) {
+                    if (blocks++ && (pts - clock < 0 || pts - clock > 0.1)) jumps++;
+                    clock = pts;
+                    if (first < 0) first = pts;
+                    played += n / 48000.0;
+                }
                 while (clock >= 0) {
                     AVFrame* f = p.takeFrame(clock);
                     if (!f) break;
@@ -63,11 +74,37 @@ int main(int argc, char** argv) {
                 }
                 usleep(21000);
             } else usleep(10000);
-            if (clock - first > 12) break;
+            if (played > 12) break;
         }
-        printf("%s : %d images, %d blocs son, %.1f s joues, %d sautees, etat '%s'\n", mode ? "son seul" : "video",
-               frames, blocks, clock - first, p.droppedFrames(), p.status().c_str());
+        printf("%s : %d images, %d blocs son, %.1f s joues, %d sautees, %d sauts d'horloge, etat '%s'\n", mode ? "son seul" : "video",
+               frames, blocks, played, p.droppedFrames(), jumps, p.status().c_str());
     }
+    // VOD : liste, lecture depuis le milieu, position.
+    std::vector<twitch::Vod> vods;
+    if (!twitch::vods(h, "rtainjapan", vods, error)) printf("vods : %s\n", error.c_str());
+    printf("vods : %zu", vods.size());
+    if (!vods.empty()) {
+        const twitch::Vod& v = vods.back();
+        printf(", derniere : %s %s %s\n", v.id.c_str(), v.date.c_str(), twitch::duration(v.seconds).c_str());
+        for (double offset : {0.0, v.seconds / 2.0}) {
+            Player p;
+            p.start(v.id, false, true, offset);
+            short pcm[Player::kMaxSamples * 2];
+            double clock = -1, played = 0;
+            int frames = 0;
+            for (int i = 0; i < 2500 && !p.failed() && played < 14; i++) {
+                if (!p.ready()) { usleep(10000); continue; }
+                double pts;
+                int n = p.decodeAudio(pcm, pts);
+                if (n) { clock = pts; played += n / 48000.0; }
+                while (AVFrame* f = clock >= 0 ? p.takeFrame(clock) : nullptr) { frames++; av_frame_free(&f); }
+                usleep(21000);
+            }
+            printf("vod depuis %.0f s : %d images, %.1f s, position %.1f / %.0f, etat '%s'\n", offset, frames, played,
+                   p.position(clock), p.length(), p.status().c_str());
+        }
+    } else printf("\n");
+
     std::vector<ChatLine> lines;
     chat.drain(lines);
     printf("tchat : %zu lignes", lines.size());

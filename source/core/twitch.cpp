@@ -1,5 +1,6 @@
 #include "twitch.hpp"
 #include <jansson.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -283,22 +284,75 @@ void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended)
     });
 }
 
-bool playlistUrl(http::Client& h, const std::string& login, bool audioOnly, std::string& url, std::string& error) {
+namespace {
+// Jeton de lecture, puis liste des qualités, puis celle qui nous convient.
+bool stream(http::Client& h, const char* query, const char* variable, const std::string& value,
+            const char* field, const std::string& path, bool audioOnly, std::string& url, std::string& error,
+            const char* missing) {
     json_t* data = nullptr;
-    if (!gql(h, "query($l:String!){streamPlaybackAccessToken(channelName:$l,params:{platform:\"web\","
-                "playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}",
-             "l", login, &data, error)) return false;
+    if (!gql(h, query, variable, value, &data, error)) return false;
     Json owned(data);
-    json_t* t = get(data, "streamPlaybackAccessToken");
+    json_t* t = get(data, field);
     std::string token = str(t, "value"), sig = str(t, "signature");
     if (token.empty()) { error = "Lecture refusée par Twitch"; return false; }
-    http::Response r = h.request("https://usher.ttvnw.net/api/channel/hls/" + http::escape(login) +
+    http::Response r = h.request("https://usher.ttvnw.net/" + path + http::escape(value) +
                                  ".m3u8?allow_source=true&allow_audio_only=true&sig=" + http::escape(sig) +
                                  "&token=" + http::escape(token));
-    if (r.status == 404) { error = "La chaîne n'est pas en direct"; return false; }
+    if (r.status == 404) { error = missing; return false; }
+    if (r.status == 403) { error = "Réservé aux abonnés ou à certaines régions"; return false; }
     if (!r.ok()) { error = r.why(); return false; }
     url = pickVariant(r.body, audioOnly);
     if (url.empty()) { error = audioOnly ? "Son indisponible" : "Pas de qualité 160p : essayez « Son seul »"; return false; }
     return true;
+}
+}
+
+bool playlistUrl(http::Client& h, const std::string& login, bool audioOnly, std::string& url, std::string& error) {
+    return stream(h, "query($l:String!){streamPlaybackAccessToken(channelName:$l,params:{platform:\"web\","
+                     "playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}",
+                  "l", login, "streamPlaybackAccessToken", "api/channel/hls/", audioOnly, url, error,
+                  "La chaîne n'est pas en direct");
+}
+
+bool vodPlaylistUrl(http::Client& h, const std::string& id, bool audioOnly, std::string& url, std::string& error) {
+    return stream(h, "query($i:ID!){videoPlaybackAccessToken(id:$i,params:{platform:\"web\","
+                     "playerBackend:\"mediaplayer\",playerType:\"site\"}){value signature}}",
+                  "i", id, "videoPlaybackAccessToken", "vod/", audioOnly, url, error, "Vidéo introuvable");
+}
+
+bool vods(http::Client& h, const std::string& login, std::vector<Vod>& out, std::string& error) {
+    json_t* data = nullptr;
+    if (!gql(h, "query($l:String!){user(login:$l){videos(first:30,type:ARCHIVE,sort:TIME){edges{node{id title "
+                "lengthSeconds publishedAt viewCount game{displayName}}}}}}", "l", login, &data, error)) return false;
+    Json owned(data);
+    out.clear();
+    size_t i;
+    json_t* edge;
+    json_array_foreach(get(get(get(data, "user"), "videos"), "edges"), i, edge) {
+        json_t* n = get(edge, "node");
+        std::string at = str(n, "publishedAt"), date;
+        if (at.size() >= 10) date = at.substr(8, 2) + "/" + at.substr(5, 2) + "/" + at.substr(0, 4);
+        Vod v{str(n, "id"), str(n, "title"), str(get(n, "game"), "displayName"), date,
+              num(n, "lengthSeconds", 0), num(n, "viewCount", 0)};
+        if (!v.id.empty()) out.push_back(v);
+    }
+    return true;
+}
+
+std::string resolve(const std::string& base, const std::string& uri) {
+    if (uri.compare(0, 8, "https://") == 0) return uri;
+    size_t scheme = base.find("://");
+    if (scheme == std::string::npos) return uri;
+    if (!uri.empty() && uri[0] == '/') return base.substr(0, base.find('/', scheme + 3)) + uri;
+    std::string path = base.substr(0, base.find('?'));
+    return path.substr(0, path.rfind('/') + 1) + uri;
+}
+
+std::string duration(int seconds) {
+    seconds = std::max(seconds, 0);
+    char out[24];
+    if (seconds >= 3600) snprintf(out, sizeof out, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    else snprintf(out, sizeof out, "%d:%02d", seconds / 60, seconds % 60);
+    return out;
 }
 }

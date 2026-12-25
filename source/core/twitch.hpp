@@ -18,6 +18,12 @@ struct Session {
     void clear() { access.clear(); refresh.clear(); login.clear(); userId.clear(); }
 };
 
+// Rediffusion d'un ancien stream.
+struct Vod {
+    std::string id, title, game, date;  // date : JJ/MM/AAAA
+    int seconds = 0, views = 0;
+};
+
 struct DeviceCode {
     std::string device, user, url;
     int interval = 5, expires = 600;
@@ -38,6 +44,9 @@ bool lookup(http::Client& h, const std::string& login, Channel& out, std::string
 // Adresse de la liste de segments d'une chaîne (lecture non officielle).
 bool playlistUrl(http::Client& h, const std::string& login, bool audioOnly, std::string& url, std::string& error);
 
+bool vods(http::Client& h, const std::string& login, std::vector<Vod>& out, std::string& error);
+bool vodPlaylistUrl(http::Client& h, const std::string& id, bool audioOnly, std::string& url, std::string& error);
+
 struct Segment {
     long long sequence = 0;
     std::string url;
@@ -46,4 +55,7 @@ struct Segment {
 void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended);
 std::string pickVariant(const std::string& master, bool audioOnly);
 std::string cleanLogin(const std::string& input);
+// Adresse complète d'un segment cité dans la liste base.
+std::string resolve(const std::string& base, const std::string& uri);
+std::string duration(int seconds);  // 1:02:03
 }

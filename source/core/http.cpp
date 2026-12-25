@@ -55,7 +55,7 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_MAXREDIRS, 4L);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "Twitch2DS/1.0");
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "Twitch3DS/1.0");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 64L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 15L);

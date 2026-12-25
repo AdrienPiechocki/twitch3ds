@@ -4,6 +4,7 @@
 #include <atomic>
 #include <deque>
 #include <string>
+#include "http.hpp"
 #include "sync.hpp"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -14,10 +15,16 @@ class Player {
 public:
     static const int kRate = 48000, kMaxSamples = 2048;
     ~Player() { stop(); }
-    void start(const std::string& login, bool audioOnly);
+    // target : nom de chaîne (direct) ou identifiant de vidéo (vod), lue à partir de offset secondes.
+    void start(const std::string& target, bool audioOnly, bool vod = false, double offset = 0);
     void stop();
     bool running() const { return running_; }
     bool audioOnly() const { return audioOnly_; }
+    bool vod() const { return vod_; }
+    bool ended() const { return ended_; }
+    // VOD : position correspondant à l'horloge du son, et durée totale (0 si inconnue).
+    double position(double clock);
+    double length();
 
     // Assez de données pour jouer (avec hystérésis).
     bool ready();
@@ -36,7 +43,7 @@ private:
         double pts;
     };
     void network();
-    void videoDecode();
+    void vodNetwork(http::Client& client);    void videoDecode();
     bool demux(const std::string& data, const std::atomic<bool>& quit);
     void setStatus(const std::string& s, bool fatal = false);
     double seconds(std::deque<Packet>& q);
@@ -49,9 +56,12 @@ private:
     std::atomic<int> dropped_{0};
     std::deque<Packet> videoPackets_, audioPackets_;
     std::deque<AVFrame*> frames_;
-    std::string login_, status_;
-    bool audioOnly_ = false, ready_ = false;
+    std::string target_, status_;
+    bool audioOnly_ = false, ready_ = false, vod_ = false;
+    double offset_ = 0, length_ = 0;
+    double base_ = -1, basePts_ = 0;  // VOD : position et horodatage du premier paquet
     AVCodecContext* audioContext_ = nullptr;
     AVFrame* audioFrame_ = nullptr;
     double lastAudioPts_ = 0;
+    double nextPts_[2] = {0, 0};  // horodatage attendu : son, image
 };

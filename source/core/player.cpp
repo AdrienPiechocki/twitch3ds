@@ -48,14 +48,20 @@ AVCodecContext* openCodec(AVCodecID id, int threads) {
 }
 }
 
-void Player::start(const std::string& login, bool audioOnly) {
+void Player::start(const std::string& target, bool audioOnly, bool vod, double offset) {
     stop();
-    login_ = login;
+    target_ = target;
+    vod_ = vod;
+    offset_ = offset > 0 ? offset : 0;
+    base_ = -1;
+    basePts_ = 0;
+    length_ = 0;
     audioOnly_ = audioOnly;
     quit_ = failed_ = ended_ = false;
     dropped_ = 0;
     ready_ = false;
     lastAudioPts_ = 0;
+    nextPts_[0] = nextPts_[1] = 0;
     setStatus("Connexion...");
     {
         Lock lock(audioMutex_);
@@ -119,8 +125,9 @@ bool Player::ready() {
 
 void Player::network() {
     http::Client client;
+    if (vod_) { vodNetwork(client); return; }
     std::string url, error;
-    if (!twitch::playlistUrl(client, login_, audioOnly_, url, error)) { setStatus(error, true); return; }
+    if (!twitch::playlistUrl(client, target_, audioOnly_, url, error)) { setStatus(error, true); return; }
     setStatus("Mise en mémoire...");
     long long next = -1;
     int failures = 0, idle = 0;
@@ -152,7 +159,7 @@ void Player::network() {
                 sleepMs(100);
             }
             if (quit_) break;
-            http::Response seg = client.request(s.url, {}, "", &quit_);
+            http::Response seg = client.request(twitch::resolve(url, s.url), {}, "", &quit_);
             if (quit_) break;
             if (!seg.ok()) {
                 if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
@@ -169,6 +176,77 @@ void Player::network() {
         if (idle > 30) { setStatus("Le stream est terminé", true); ended_ = true; return; }
         for (int i = 0; i < 10 && !quit_; i++) sleepMs(100);
     }
+}
+
+void Player::vodNetwork(http::Client& client) {
+    std::string url, error;
+    if (!twitch::vodPlaylistUrl(client, target_, audioOnly_, url, error)) { setStatus(error, true); return; }
+    setStatus("Mise en mémoire...");
+    std::vector<twitch::Segment> segments;
+    for (int attempt = 0; segments.empty() && !quit_; attempt++) {
+        http::Response list = client.request(url, {}, "", &quit_);
+        bool ended;
+        if (list.ok()) twitch::parseMedia(list.body, segments, ended);
+        if (segments.empty()) {
+            if (attempt >= 3) { setStatus("Réseau : " + list.why(), true); return; }
+            sleepMs(1000);
+        }
+    }
+    if (quit_) return;
+    double total = 0;
+    for (const twitch::Segment& s : segments) total += s.duration;
+    // Segment contenant la position demandée.
+    size_t i = 0;
+    double start = 0;
+    while (i + 1 < segments.size() && start + segments[i].duration <= offset_) start += segments[i++].duration;
+    {
+        Lock lock(mutex_);
+        length_ = total;
+    }
+    int failures = 0;
+    bool first = true;
+    while (i < segments.size() && !quit_) {
+        double buffered;
+        {
+            Lock lock(mutex_);
+            buffered = std::max(seconds(audioPackets_), seconds(videoPackets_));
+        }
+        if (buffered >= kMaxBuffered) { sleepMs(100); continue; }
+        std::string address = twitch::resolve(url, segments[i].url);
+        http::Response seg = client.request(address, {}, "", &quit_);
+        // Passages coupés pour droits musicaux : la version muette porte un autre nom.
+        size_t muted = address.rfind("-unmuted");
+        if (seg.status == 403 && muted != std::string::npos)
+            seg = client.request(address.replace(muted, 8, "-muted"), {}, "", &quit_);
+        if (quit_) break;
+        if (!seg.ok()) {
+            if (++failures > 5) { setStatus("Réseau : " + seg.why(), true); return; }
+            sleepMs(1000);
+            continue;
+        }
+        failures = 0;
+        if (first) {
+            Lock lock(mutex_);
+            base_ = start;
+        }
+        if (!demux(seg.body, quit_)) { setStatus("Vidéo illisible", true); return; }
+        first = false;
+        setStatus("");
+        i++;
+    }
+    if (!quit_) ended_ = true;
+}
+
+double Player::position(double clock) {
+    Lock lock(mutex_);
+    if (clock < 0 || base_ < 0) return offset_;
+    double p = base_ + clock - basePts_;
+    return p < 0 ? 0 : (length_ > 0 && p > length_ ? length_ : p);
+}
+
+double Player::length() {
+    Lock lock(mutex_);
+    return length_;
 }
 
 bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
@@ -199,7 +277,10 @@ bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
                 double pts = ts == AV_NOPTS_VALUE ? NAN : ts * av_q2d(stream->time_base);
                 Lock lock(mutex_);
                 std::deque<Packet>& q = video ? videoPackets_ : audioPackets_;
-                if (std::isnan(pts)) pts = q.empty() ? 0 : q.back().pts + (video ? 1 / 30.0 : 1024.0 / kRate);
+                // Un paquet sur plusieurs n'a pas d'horodatage : on le déduit du précédent.
+                if (std::isnan(pts)) pts = nextPts_[video];
+                if (!video && base_ >= 0 && basePts_ == 0) basePts_ = pts;
+                nextPts_[video] = pts + (video ? 1 / 30.0 : 1024.0 / kRate);
                 copy->pts = int64_t(pts * 1000000);
                 q.push_back({copy, pts});
             } else {

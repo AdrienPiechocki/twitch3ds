@@ -1,10 +1,10 @@
-# Twitch2DS
+# Twitch3DS
 
 Client Twitch **non officiel** pour 2DS / 3DS (homebrew) : le stream en haut,
 la navigation et le tchat en bas.
 
 ## Installation
-1. Copier `twitch2ds.3dsx` dans `/3ds/` sur la carte SD.
+1. Copier `twitch3ds.3dsx` dans `/3ds/` sur la carte SD.
 2. Pour le son, le DSP doit avoir été extrait (menu Rosalina, *Dump DSP firmware*).
 3. La date de la console doit être juste (vérification des certificats).
 
@@ -16,13 +16,19 @@ Avec un compte : chaînes suivies, recherche et écriture dans le tchat.
 2. Sur <https://dev.twitch.tv/console/apps>, « Register Your Application » :
    nom libre (sans le mot « Twitch »), URL de redirection `http://localhost`,
    **type de client : Public**.
-3. Copier le « Client ID » dans `/3ds/twitch2ds/client_id.txt`, ou le saisir dans
+3. Copier le « Client ID » dans `/3ds/twitch3ds/client_id.txt`, ou le saisir dans
    l'onglet Compte.
 4. Onglet Compte > Se connecter : saisir le code affiché sur la page indiquée.
    Le mot de passe n'est jamais tapé sur la console.
 
 Les jetons d'accès sont enregistrés **en clair** dans
-`/3ds/twitch2ds/session.json`. Ne partagez pas ce fichier.
+`/3ds/twitch3ds/session.json`. Ne partagez pas ce fichier.
+
+## Rediffusions (VOD)
+Le bouton **VOD** d'une chaîne dans une liste affiche ses anciens streams (une
+chaîne hors ligne les ouvre directement). Toutes les chaînes ne les conservent
+pas. Les vidéos réservées aux abonnés ne sont pas lisibles, et leur tchat
+d'époque n'est pas rejoué.
 
 ## Commandes
 | Bouton | Liste | Pendant un stream |
@@ -30,8 +36,10 @@ Les jetons d'accès sont enregistrés **en clair** dans
 | L / R | onglet précédent / suivant | |
 | B | annuler la connexion | retour |
 | X | | vidéo / son seul |
-| Y | | écrire dans le tchat |
-| A | | revenir au direct |
+| Y | | écrire dans le tchat (direct) |
+| A | | direct : revenir au direct ; VOD : pause |
+| Croix gauche / droite | | VOD : -30 s / +30 s |
+| L / R | | VOD : -5 min / +5 min |
 | START | quitter | quitter |
 
 Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.

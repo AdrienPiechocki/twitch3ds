@@ -1,4 +1,4 @@
-// Twitch2DS : stream en haut, navigation et tchat en bas.
+// Twitch3DS : stream en haut, navigation et tchat en bas.
 #include <3ds.h>
 #include <citro2d.h>
 #include <citro3d.h>
@@ -42,14 +42,15 @@ extern "C" int __wrap___syscall_thread_create(void** thread, void* (*func)(void*
 }
 
 namespace {
-const char* kDir = "sdmc:/3ds/twitch2ds";
-const char* kSessionFile = "sdmc:/3ds/twitch2ds/session.json";
-const char* kClientFile = "sdmc:/3ds/twitch2ds/client_id.txt";
+const char* kDir = "sdmc:/3ds/twitch3ds";
+const char* kSessionFile = "sdmc:/3ds/twitch3ds/session.json";
+const char* kClientFile = "sdmc:/3ds/twitch3ds/client_id.txt";
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
 Player gPlayer;
 Chat gChat;
+std::atomic<bool> gPaused{false};
 
 // --- Son -------------------------------------------------------------------
 const int kBuffers = 16;
@@ -79,7 +80,7 @@ void audioThread(void*) {
     static short silent[Player::kMaxSamples * 2];
     double due = 0;
     while (!gAudio.quit) {
-        bool play = gPlayer.running() && gPlayer.ready();
+        bool play = gPlayer.running() && !gPaused && gPlayer.ready();
         {
             Lock lock(gAudio.mutex);
             if (gAudio.dsp) {
@@ -290,6 +291,11 @@ struct App {
     std::string message;
     float scroll = 0;
     twitch::Channel channel;
+    // Rediffusions : liste d'une chaîne, puis lecture.
+    bool vodList = false, vodMode = false, paused = false;
+    std::vector<twitch::Vod> vods;
+    twitch::Vod vod;
+    double seekTo = -1, seekAt = 0;  // déplacement demandé, appliqué après une courte pause
     std::deque<Row> chat;
     int chatScroll = 0;
     twitch::DeviceCode code;
@@ -336,7 +342,35 @@ struct App {
         session.save(kSessionFile);
     }
 
+    void showVods(const twitch::Channel& c) {
+        if (gJobs.busy) { message = "Patientez..."; return; }
+        channel = c;
+        vodList = true;
+        vods.clear();
+        scroll = 0;
+        message = "Chargement...";
+        std::string login = c.login;
+        gJobs.start([this, login]() -> std::function<void()> {
+            http::Client h;
+            std::vector<twitch::Vod> result;
+            std::string error;
+            bool ok = twitch::vods(h, login, result, error);
+            return [this, login, result, error, ok] {
+                if (!vodList || channel.login != login) return;
+                vods = result;
+                message = !ok ? error : result.empty() ? "Aucune rediffusion disponible" : "";
+            };
+        });
+    }
+
+    void closeVods() {
+        vodList = false;
+        scroll = 0;
+        message = "";
+    }
+
     void show(Tab which) {
+        vodList = false;
         tab = which;
         scroll = 0;
         message = "";
@@ -353,20 +387,29 @@ struct App {
         if (!trim(q).empty()) load(kSearch, trim(q));
     }
 
-    void play() {
+    void play(double offset = 0) {
         gPlayer.stop();
         resetAudio();
         gVideo.width = 0;
         gThreadsMade = 0;
-        gPlayer.start(channel.login, audioOnly);
+        seekTo = -1;
+        gPlayer.start(vodMode ? vod.id : channel.login, audioOnly, vodMode, offset);
     }
 
     void watch(const twitch::Channel& c) {
         channel = c;
         watching = true;
+        vodMode = paused = gPaused = false;
         chat.clear();
         chatScroll = 0;
         gChat.start(c.login, session.login, session.access);
+        play();
+    }
+
+    void watchVod(const twitch::Vod& v) {
+        vod = v;
+        watching = vodMode = true;
+        paused = gPaused = false;
         play();
     }
 
@@ -374,9 +417,24 @@ struct App {
         gChat.stop();
         gPlayer.stop();
         resetAudio();
-        watching = false;
+        watching = paused = gPaused = false;
+        seekTo = -1;
         gVideo.width = 0;
     }
+
+    double position() { return seekTo >= 0 ? seekTo : gPlayer.position(gAudio.clock); }
+
+    void togglePause() { paused = gPaused = !paused; }
+
+    // Plusieurs appuis rapprochés ne relancent la lecture qu'une fois.
+    void seek(double target) {
+        double end = gPlayer.length() > 0 ? gPlayer.length() : vod.seconds;
+        seekTo = std::max(0.0, std::min(target, std::max(0.0, end - 10)));
+        seekAt = now() + 0.6;
+    }
+
+    // Reprend après un changement de mode ou une veille.
+    void restart() { play(vodMode ? position() : 0); }
 
     void write() {
         if (!gChat.canSend()) {
@@ -475,20 +533,35 @@ struct App {
     }
 
     // --- Entrées -----------------------------------------------------------
+    static Button vodButton(float y) { return {264, y + 18, 50, 20}; }
+    const Button kVodBack{0, 0, 44, 30};
+    const Button kRewind{4, 172, 100, 34}, kPause{110, 172, 100, 34}, kForward{216, 172, 100, 34};
+    const Button kLongRewind{4, 208, 100, 30}, kLongForward{216, 208, 100, 30};
     static Button tabButton(int i) { return {float(i * 80), 0, 80, 30}; }
     const Button kSearchButton{60, 34, 200, 28};
     const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
     const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
-    float listTop() const { return tab == kSearch ? 66 : 32; }
+    float listTop() const { return tab == kSearch && !vodList ? 66 : 32; }
+    size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
 
     void tap(int x, int y) {
         if (watching) {
             if (kBackButton.hit(x, y)) back();
             else if (kModeButton.hit(x, y)) toggleAudio();
-            else if (kWriteButton.hit(x, y)) write();
+            else if (!vodMode) {
+                if (kWriteButton.hit(x, y)) write();
+            } else if (kRewind.hit(x, y)) seek(position() - 30);
+            else if (kForward.hit(x, y)) seek(position() + 30);
+            else if (kLongRewind.hit(x, y)) seek(position() - 300);
+            else if (kLongForward.hit(x, y)) seek(position() + 300);
+            else if (kPause.hit(x, y)) togglePause();
+            else if (y >= 132 && y < 168) {  // barre de progression
+                double end = gPlayer.length() > 0 ? gPlayer.length() : vod.seconds;
+                seek(end * std::max(0, std::min(x - 10, 300)) / 300.0);
+            }
             return;
         }
-        for (int i = 0; i < kTabs; i++)
+        for (int i = 0; i < kTabs && !vodList; i++)
             if (tabButton(i).hit(x, y)) {
                 if (!loggingIn) show(Tab(i));
                 return;
@@ -505,28 +578,46 @@ struct App {
             }
             return;
         }
-        if (tab == kSearch && kSearchButton.hit(x, y)) { askSearch(); return; }
+        if (vodList) {
+            if (y < listTop()) {
+                if (kVodBack.hit(x, y)) closeVods();
+                return;
+            }
+        } else if (tab == kSearch && kSearchButton.hit(x, y)) {
+            askSearch();
+            return;
+        }
         if (y < listTop()) return;
         int i = int((y - listTop() + scroll) / 42);
-        if (i >= 0 && i < int(list[tab].size())) watch(list[tab][i]);
+        if (i < 0 || i >= int(rows())) return;
+        if (vodList) {
+            watchVod(vods[i]);
+            return;
+        }
+        twitch::Channel c = list[tab][i];
+        // Hors ligne, il ne reste que les rediffusions.
+        if (c.viewers < 0 || vodButton(listTop() - scroll + i * 42).hit(x, y)) showVods(c);
+        else watch(c);
     }
 
     void drag(int dy) {
+        if (watching && vodMode) return;
         if (watching) {
             static int rest = 0;
             rest += dy;
             chatScroll += rest / 15;
             rest %= 15;
             chatScroll = std::max(0, std::min(chatScroll, std::max(0, int(chat.size()) - 13)));
-        } else if (tab != kAccount) {
-            float max = std::max(0.0f, list[tab].size() * 42 - (240 - listTop()));
+        } else if (tab != kAccount || vodList) {
+            float max = std::max(0.0f, rows() * 42 - (240 - listTop()));
             scroll = std::max(0.0f, std::min(scroll - dy, max));
         }
     }
 
     void toggleAudio() {
+        double at = vodMode ? position() : 0;
         audioOnly = !audioOnly;
-        play();
+        play(at);
     }
 
     void keys(u32 down) {
@@ -534,8 +625,18 @@ struct App {
         if (watching) {
             if (down & KEY_B) back();
             else if (down & KEY_X) toggleAudio();
-            else if (down & KEY_Y) write();
+            else if (vodMode) {
+                if (down & KEY_A) togglePause();
+                if (down & KEY_DLEFT) seek(position() - 30);
+                if (down & KEY_DRIGHT) seek(position() + 30);
+                if (down & KEY_L) seek(position() - 300);
+                if (down & KEY_R) seek(position() + 300);
+            } else if (down & KEY_Y) write();
             else if (down & KEY_A) { chatScroll = 0; play(); }  // revenir au direct
+        } else if (vodList) {
+            if (down & KEY_B) closeVods();
+            if (down & KEY_L) show(Tab((tab + kTabs - 1) % kTabs));
+            if (down & KEY_R) show(Tab((tab + 1) % kTabs));
         } else {
             if (down & KEY_L) show(Tab((tab + kTabs - 1) % kTabs));
             if (down & KEY_R) show(Tab((tab + 1) % kTabs));
@@ -547,10 +648,11 @@ struct App {
         gJobs.poll();
         if (reload && !gJobs.busy) {
             reload = false;
-            if (!watching && !loggingIn) show(tab);
+            if (!watching && !loggingIn && !vodList) show(tab);
         }
         pollLogin();
         if (!watching) return;
+        if (seekTo >= 0 && now() >= seekAt) play(seekTo);
         std::vector<ChatLine> lines;
         gChat.drain(lines);
         for (const ChatLine& l : lines) addChat(l);
@@ -566,19 +668,58 @@ struct App {
     // --- Affichage ---------------------------------------------------------
     void drawTop() {
         if (!watching) {
-            text("Twitch2DS", 130, 90, 1.1f, kAccent);
+            text("Twitch3DS", 130, 90, 1.1f, kAccent);
             std::string who = session.loggedIn() ? "Connecté : " + session.login : "Non connecté";
             text(who, 200 - textWidth(who, 0.5f) / 2, 130, 0.5f, kGrey);
             return;
         }
         if (!audioOnly) gVideo.draw();
         std::string status = gPlayer.status();
-        if (status.empty() && !gPlayer.ready()) status = "Mise en mémoire...";
+        if (status.empty() && !gPlayer.ready()) status = gPlayer.ended() ? "Fin de la vidéo" : "Mise en mémoire...";
+        if (paused) status = "Pause";
         if (status.empty() && audioOnly) status = "Son seul";
         if (!status.empty()) {
             box(0, 210, 400, 30, 0x000000);
             text(ellipsis(status, 0.55f, 388), 8, 216, 0.55f, kWhite);
         }
+    }
+
+    void drawVods() {
+        float y = listTop() - scroll;
+        for (const twitch::Vod& v : vods) {
+            if (y > -42 && y < 240) {
+                box(2, y + 1, 316, 40, kPanel);
+                text(ellipsis(v.title, 0.48f, 304), 8, y + 3, 0.48f, kWhite);
+                std::string sub = v.date + "  " + twitch::duration(v.seconds) + "  " + v.game;
+                text(ellipsis(sub, 0.4f, 304), 8, y + 22, 0.4f, kGrey);
+            }
+            y += 42;
+        }
+    }
+
+    void drawVodControls() {
+        std::string rest = vod.title;
+        for (int line = 0; line < 3 && !rest.empty(); line++) {
+            size_t n = fit(rest, 0.5f, 308);
+            size_t space = n < rest.size() ? rest.rfind(' ', n) : std::string::npos;
+            if (space != std::string::npos && space > 0) n = space;
+            text(line == 2 ? ellipsis(rest, 0.5f, 308) : rest.substr(0, n), 6, 38 + line * 17, 0.5f, kWhite);
+            rest = trim(rest.substr(n));
+        }
+        text(ellipsis(vod.date + "  " + vod.game, 0.42f, 308), 6, 94, 0.42f, kGrey);
+        double end = gPlayer.length() > 0 ? gPlayer.length() : vod.seconds;
+        double at = position();
+        std::string times = twitch::duration(int(at)) + " / " + twitch::duration(int(end));
+        text(times, 160 - textWidth(times, 0.55f) / 2, 118, 0.55f, kWhite);
+        box(10, 144, 300, 8, kPanel);
+        float done = end > 0 ? float(std::min(1.0, at / end)) * 300 : 0;
+        box(10, 144, done, 8, kAccent);
+        box(10 + done - 3, 140, 6, 16, kWhite);
+        kRewind.draw("-30 s");
+        kPause.draw(paused ? "Lecture" : "Pause", paused);
+        kForward.draw("+30 s");
+        kLongRewind.draw("-5 min");
+        kLongForward.draw("+5 min");
     }
 
     void drawList() {
@@ -592,7 +733,8 @@ struct App {
                 text(count, 312 - cw, y + 5, 0.4f, c.viewers < 0 ? kGrey : 0xff6b6b);
                 text(ellipsis(c.name, 0.5f, 296 - cw), 8, y + 3, 0.5f, kWhite);
                 std::string sub = c.game.empty() ? c.title : c.game + " - " + c.title;
-                text(ellipsis(sub, 0.4f, 304), 8, y + 22, 0.4f, kGrey);
+                text(ellipsis(sub, 0.4f, 250), 8, y + 22, 0.4f, kGrey);
+                vodButton(y).draw("VOD", true, 0.4f);
             }
             y += 42;
         }
@@ -622,6 +764,13 @@ struct App {
     }
 
     void drawBottom() {
+        if (watching && vodMode) {
+            drawVodControls();
+            kBackButton.draw("<", false, 0.55f);
+            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 118), 50, 7, 0.5f, kWhite);
+            kModeButton.draw(audioOnly ? "Vidéo" : "Son seul");
+            return;
+        }
         if (watching) {
             const int lines = 13;
             int end = int(chat.size()) - chatScroll;
@@ -642,6 +791,14 @@ struct App {
             text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 124), 48, 7, 0.5f, kWhite);
             kModeButton.draw(audioOnly ? "Vidéo" : "Son seul");
             kWriteButton.draw("Écrire", gChat.canSend());
+            return;
+        }
+        if (vodList) {
+            drawVods();
+            box(0, 0, 320, listTop(), kBack);
+            kVodBack.draw("<", false, 0.55f);
+            text(ellipsis("VOD de " + (channel.name.empty() ? channel.login : channel.name), 0.5f, 260), 52, 7, 0.5f, kWhite);
+            if (!message.empty()) text(ellipsis(message, 0.45f, 300), 12, listTop() + 40, 0.45f, kWhite);
             return;
         }
         if (tab == kAccount) {
@@ -717,7 +874,7 @@ int main() {
     while (aptMainLoop() && !app.quit) {
         double t = now();
         // Retour de veille : on reprend au direct.
-        if (app.watching && t - gLastLoop > 3) app.play();
+        if (app.watching && t - gLastLoop > 3) app.restart();
         gLastLoop = t;
 
         hidScanInput();

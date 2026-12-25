@@ -1,4 +1,4 @@
-# Twitch2DS : « make docker », ou « make FFMPEG=<dossier> » avec devkitARM.
+# Twitch3DS : « make docker », ou « make FFMPEG=<dossier> » avec devkitARM.
 FFMPEG ?= $(CURDIR)/ffmpeg
 ifeq ($(MAKECMDGOALS),docker)
 # Compile d'abord FFmpeg (une fois) dans ffmpeg/, puis l'application.
@@ -13,13 +13,13 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
-TARGET      := twitch2ds
+TARGET      := twitch3ds
 BUILD       := build
 SOURCES     := source/core source/3ds
 ROMFS       := romfs
-APP_TITLE   := Twitch2DS
+APP_TITLE   := Twitch3DS
 APP_DESCRIPTION := Client Twitch non officiel
-APP_AUTHOR  := Twitch2DS
+APP_AUTHOR  := Twitch3DS
 
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS  := -g -Wall -O2 -mword-relocations -ffunction-sections $(ARCH) $(INCLUDE) -D__3DS__

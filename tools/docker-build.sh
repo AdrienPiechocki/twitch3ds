@@ -10,4 +10,4 @@ if [ ! -f ffmpeg/lib/libavcodec.a ]; then
   sh tools/build-ffmpeg.sh /tmp/ffsrc /src/ffmpeg
 fi
 make
-[ -z "$1" ] || chown -R "$1" build ffmpeg twitch2ds.3dsx twitch2ds.elf twitch2ds.smdh
+[ -z "$1" ] || chown -R "$1" build ffmpeg twitch3ds.3dsx twitch3ds.elf twitch3ds.smdh
