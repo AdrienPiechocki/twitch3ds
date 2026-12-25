@@ -176,9 +176,39 @@ bool topStreams(http::Client& h, std::vector<Channel>& out, std::string& error) 
     return true;
 }
 
+// Ajoute à la liste (les directs) les autres chaînes suivies, par ordre alphabétique.
+static bool offlineFollows(http::Client& h, Session& s, std::vector<Channel>& out, std::string& error) {
+    std::vector<Channel> offline;
+    std::string cursor;
+    for (int page = 0; page < 10; page++) {  // 1000 chaînes au plus
+        std::string body;
+        std::string path = "channels/followed?first=100&user_id=" + http::escape(s.userId);
+        if (!cursor.empty()) path += "&after=" + http::escape(cursor);
+        if (!helix(h, s, path, body, error)) return false;
+        if (!parseFollows(body, out, offline, cursor)) break;
+    }
+    std::sort(offline.begin(), offline.end(), [](const Channel& a, const Channel& b) { return a.login < b.login; });
+    out.insert(out.end(), offline.begin(), offline.end());
+    return true;
+}
+
+bool parseFollows(const std::string& body, const std::vector<Channel>& live, std::vector<Channel>& offline,
+                  std::string& cursor) {
+    Json j(body);
+    size_t i;
+    json_t* v;
+    json_array_foreach(get(j.root, "data"), i, v) {
+        Channel c{str(v, "broadcaster_login"), str(v, "broadcaster_name"), "", "", -1};
+        bool isLive = std::any_of(live.begin(), live.end(), [&](const Channel& l) { return l.login == c.login; });
+        if (!c.login.empty() && !isLive) offline.push_back(c);
+    }
+    cursor = str(get(j.root, "pagination"), "cursor");
+    return !cursor.empty();
+}
+
 bool followed(http::Client& h, Session& s, std::vector<Channel>& out, std::string& error) {
     std::string body;
-    if (!helix(h, s, "streams/followed?first=50&user_id=" + http::escape(s.userId), body, error)) return false;
+    if (!helix(h, s, "streams/followed?first=100&user_id=" + http::escape(s.userId), body, error)) return false;
     Json j(body);
     out.clear();
     size_t i;
@@ -187,7 +217,7 @@ bool followed(http::Client& h, Session& s, std::vector<Channel>& out, std::strin
         out.push_back({str(v, "user_login"), str(v, "user_name"), str(v, "title"), str(v, "game_name"),
                        num(v, "viewer_count", -1)});
     }
-    return true;
+    return offlineFollows(h, s, out, error);
 }
 
 bool search(http::Client& h, Session& s, const std::string& query, std::vector<Channel>& out, std::string& error) {

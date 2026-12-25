@@ -38,6 +38,9 @@ bool refresh(http::Client& h, Session& s, std::string& error);
 
 bool topStreams(http::Client& h, std::vector<Channel>& out, std::string& error);
 bool followed(http::Client& h, Session& s, std::vector<Channel>& out, std::string& error);
+// Lit une page de /channels/followed ; false quand c'est la dernière.
+bool parseFollows(const std::string& body, const std::vector<Channel>& live, std::vector<Channel>& offline,
+                  std::string& cursor);
 bool search(http::Client& h, Session& s, const std::string& query, std::vector<Channel>& out, std::string& error);
 bool lookup(http::Client& h, const std::string& login, Channel& out, std::string& error);
 

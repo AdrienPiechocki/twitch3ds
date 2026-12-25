@@ -25,6 +25,13 @@ static void offline() {
     assert(irc::display(m, l) && l.name == "Zoé" && l.text == "salut : ça va" && l.color == 0xff0000);
     assert(irc::parse("PING :tmi.twitch.tv").command == "PING");
     assert(!irc::display(irc::parse(""), l));
+    std::vector<twitch::Channel> live{{"b", "B", "", "", 5}}, off;
+    std::string cursor;
+    assert(twitch::parseFollows("{\"data\":[{\"broadcaster_login\":\"a\",\"broadcaster_name\":\"A\"},"
+                                "{\"broadcaster_login\":\"b\",\"broadcaster_name\":\"B\"}],"
+                                "\"pagination\":{\"cursor\":\"x\"}}", live, off, cursor));
+    assert(off.size() == 1 && off[0].login == "a" && off[0].viewers == -1 && cursor == "x");
+    assert(!twitch::parseFollows("{\"data\":[],\"pagination\":{}}", live, off, cursor));
     printf("hors ligne : OK\n");
 }
 

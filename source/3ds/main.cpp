@@ -215,7 +215,7 @@ void text(const std::string& s, float x, float y, float scale, unsigned color) {
     C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, rgb(color));
 }
 
-void box(float x, float y, float w, float h, unsigned color) { C2D_DrawRectSolid(x, y, 0.4f, w, h, rgb(color)); }
+void box(float x, float y, float w, float h, unsigned color) { C2D_DrawRectSolid(x, y, 0.5f, w, h, rgb(color)); }
 
 struct Button {
     float x, y, w, h;
@@ -330,7 +330,7 @@ struct App {
                 if (which != tab) return;
                 scroll = 0;
                 if (!ok) message = error;
-                else message = result.empty() ? (which == kFollowed ? "Aucune chaîne suivie en direct" : "Aucun résultat") : "";
+                else message = result.empty() ? (which == kFollowed ? "Aucune chaîne suivie" : "Aucun résultat") : "";
             };
         });
         if (!started) {
@@ -762,7 +762,8 @@ struct App {
                 float cw = textWidth(count, 0.4f);
                 text(count, 312 - cw, y + 5, 0.4f, c.viewers < 0 ? kGrey : 0xff6b6b);
                 text(ellipsis(c.name, 0.5f, 296 - cw), 8, y + 3, 0.5f, kWhite);
-                std::string sub = c.game.empty() ? c.title : c.game + " - " + c.title;
+                std::string sub = c.viewers < 0 && c.title.empty() ? "Toucher pour les rediffusions"
+                                  : c.game.empty() ? c.title : c.game + " - " + c.title;
                 text(ellipsis(sub, 0.4f, 250), 8, y + 22, 0.4f, kGrey);
                 vodButton(y).draw("VOD", true, 0.4f);
             }

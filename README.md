@@ -10,7 +10,7 @@ la navigation et le tchat en bas.
 
 ## Se connecter
 Sans compte : chaînes en direct, ouverture d'une chaîne par son nom, tchat en lecture.
-Avec un compte : chaînes suivies, recherche et écriture dans le tchat.
+Avec un compte : chaînes suivies (en direct puis hors ligne), recherche et écriture dans le tchat.
 
 1. Activer la double authentification sur le compte Twitch.
 2. Sur <https://dev.twitch.tv/console/apps>, « Register Your Application » :
