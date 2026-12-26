@@ -70,6 +70,10 @@ Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 - Les émoticônes sont des images fixes : les animations ne sont pas jouées.
   Dans vos propres messages, les émoticônes Twitch restent en texte.
 
+## Écrire dans le tchat
+Le bouton « Écrire » (ou Y) ouvre un clavier dessiné par l'application : la vidéo
+continue pendant la saisie. A envoie, X efface, B ferme en gardant le brouillon.
+
 ## En cas de problème
 `/3ds/twitch3ds/log.txt` note les étapes de la dernière utilisation (sans jetons
 ni mot de passe).

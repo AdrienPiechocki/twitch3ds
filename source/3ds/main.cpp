@@ -580,6 +580,8 @@ struct App {
     void back() {
         chatAt = 0;
         info = false;
+        typing = false;
+        draft.clear();
         gChat.stop();
         gPlayer.stop();
         resetAudio();
@@ -608,8 +610,131 @@ struct App {
             addChat({"", tr("Connectez-vous (onglet Compte) pour écrire", "Log in (Account tab) to write"), 0, {}});
             return;
         }
-        std::string s = keyboard("Message", "", 500);
-        if (!trim(s).empty()) gChat.send(s);
+        typing = true;
+        symbols = false;
+        shift = 0;
+        bottomDirty = true;
+    }
+
+    // --- Clavier du tchat ----------------------------------------------------
+    // Le clavier de la console prend toute la machine et fige l'image : celui-ci est
+    // dessiné par l'application, la vidéo continue pendant qu'on écrit.
+    struct Key {
+        Button box;
+        std::string label, value;  // value vide : touche de commande
+        int action;
+    };
+    enum { kType, kShift, kErase, kPage, kSend };
+    bool typing = false, symbols = false;
+    int shift = 0;  // 0 minuscules, 1 une majuscule, 2 verrouillé
+    std::string draft;
+    int pressed = -1;
+    double pressedUntil = 0;
+
+    std::vector<Key> keyboardKeys() const {
+        const bool french = language() == kFrench;
+        std::string rows[3];
+        if (symbols) {
+            rows[0] = "1 2 3 4 5 6 7 8 9 0";
+            rows[1] = shift ? "- _ / * + = & % < >" : "! ? ' \" : ; ( ) @ #";
+            rows[2] = "é è ê à ç ù î";
+        } else {
+            rows[0] = french ? "a z e r t y u i o p" : "q w e r t y u i o p";
+            rows[1] = french ? "q s d f g h j k l m" : "a s d f g h j k l '";
+            rows[2] = french ? "w x c v b n '" : "z x c v b n m";
+        }
+        std::vector<Key> out;
+        for (int r = 0; r < 3; r++) {
+            float x = r == 2 ? 48 : 0, y = 114 + r * 31;
+            for (size_t at = 0; at < rows[r].size();) {
+                size_t end = std::min(rows[r].find(' ', at), rows[r].size());
+                std::string c = rows[r].substr(at, end - at);
+                if (!symbols && shift && c.size() == 1) c[0] = toupper(c[0]);
+                out.push_back({{x, y, 32, 31}, c, c, kType});
+                x += 32;
+                at = end + 1;
+            }
+        }
+        out.push_back({{0, 176, 48, 31}, symbols ? "#+=" : shift == 2 ? "MAJ" : "Maj", "", kShift});
+        if (!french && !out.empty()) out.back().label = symbols ? "#+=" : shift == 2 ? "CAPS" : "Shift";
+        out.push_back({{272, 176, 48, 31}, "<-", "", kErase});
+        out.push_back({{0, 207, 56, 31}, symbols ? "abc" : "123", "", kPage});
+        out.push_back({{56, 207, 32, 31}, ",", ",", kType});
+        out.push_back({{88, 207, 144, 31}, tr("espace", "space"), " ", kType});
+        out.push_back({{232, 207, 32, 31}, ".", ".", kType});
+        out.push_back({{264, 207, 56, 31}, tr("Envoyer", "Send"), "", kSend});
+        return out;
+    }
+
+    void eraseLast() {
+        while (!draft.empty() && (static_cast<unsigned char>(draft.back()) & 0xc0) == 0x80) draft.pop_back();
+        if (!draft.empty()) draft.pop_back();
+        bottomDirty = true;
+    }
+
+    void sendDraft() {
+        if (!trim(draft).empty()) gChat.send(draft);
+        draft.clear();
+        typing = false;
+        chatScroll = 0;
+        bottomDirty = true;
+    }
+
+    void keyTap(int x, int y) {
+        if (kBackButton.hit(x, y)) { typing = false; bottomDirty = true; return; }  // le brouillon reste
+        const std::vector<Key> all = keyboardKeys();
+        for (size_t i = 0; i < all.size(); i++) {
+            const Key& k = all[i];
+            if (!k.box.hit(x, y)) continue;
+            pressed = int(i);
+            pressedUntil = now() + 0.12;
+            bottomDirty = true;
+            if (k.action == kType) {
+                if (draft.size() + k.value.size() <= 500) draft += k.value;
+                if (shift == 1 && !symbols) shift = 0;
+            } else if (k.action == kShift) shift = symbols ? !shift : (shift + 1) % 3;
+            else if (k.action == kErase) eraseLast();
+            else if (k.action == kPage) { symbols = !symbols; shift = 0; pressed = -1; }
+            else sendDraft();
+            return;
+        }
+    }
+
+    void drawKeyboard() {
+        kBackButton.draw("<", false, 0.55f);
+        text("Message", 48, 6, 0.5f, kGrey);
+        drawChatRows(4, 28);
+        box(2, 92, 316, 20, kPanel);
+        // La fin du message reste visible.
+        std::string tail = draft + "|";
+        while (tail.size() > 1 && textWidth(tail, 0.45f) > 306) {
+            size_t n = 1;
+            while (n < tail.size() && (static_cast<unsigned char>(tail[n]) & 0xc0) == 0x80) n++;
+            tail.erase(0, n);
+        }
+        text(tail, 7, 95, 0.45f, kWhite);
+        const std::vector<Key> all = keyboardKeys();
+        for (size_t i = 0; i < all.size(); i++)
+            all[i].box.draw(all[i].label, (int(i) == pressed && now() < pressedUntil) || all[i].action == kSend,
+                            all[i].action == kType && all[i].value != " " ? 0.55f : 0.42f);
+    }
+
+    void drawChatRows(int count, float y) {
+        int end = int(chat.size()) - chatScroll;
+        for (int i = std::max(0, end - count); i < end; i++, y += 15.8f) {
+            const Row& r = chat[i];
+            if (!r.name.empty()) {
+                // Les couleurs très sombres seraient illisibles sur ce fond.
+                unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
+                float x = 5;
+                for (const std::string& badge : r.badges) {
+                    gEmotes.draw(badge, x, y + 1, kBadgeRoom - 2);
+                    x += kBadgeRoom;
+                }
+                text(r.name, x, y, 0.45f, light < 200 ? kAccent : c);
+            }
+            drawPieces(r, 0, y, 0.45f, r.color ? kWhite : kGrey);
+        }
     }
 
     // Découpe un texte en lignes de la largeur voulue, images comprises.
@@ -808,6 +933,7 @@ struct App {
     size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
 
     void tap(int x, int y) {
+        if (watching && typing) { keyTap(x, y); return; }
         if (watching) {
             if (kBackButton.hit(x, y)) back();
             else if (!vodMode && y < 30 && x >= 44 && x < 250) info = !info;
@@ -867,7 +993,7 @@ struct App {
     }
 
     void drag(int dy) {
-        if (watching && vodMode) return;
+        if (watching && (vodMode || typing)) return;
         if (watching) {
             static int rest = 0;
             rest += dy;
@@ -883,7 +1009,11 @@ struct App {
     void keys(u32 down) {
         if (down & KEY_START) quit = true;
         if (down & KEY_SELECT) showMemory = !showMemory;
-        if (watching) {
+        if (watching && typing) {
+            if (down & KEY_B) { typing = false; bottomDirty = true; }
+            else if (down & KEY_X) eraseLast();
+            else if (down & KEY_A) sendDraft();
+        } else if (watching) {
             if (down & KEY_B) back();
             else if (vodMode) {
                 if (down & KEY_A) togglePause();
@@ -1114,25 +1244,10 @@ struct App {
             return;
         }
         if (watching) {
+            if (typing) { drawKeyboard(); return; }
             if (info) drawInfo();
             else {
-                const int lines = 13;
-                int end = int(chat.size()) - chatScroll;
-                float y = 33;
-                for (int i = std::max(0, end - lines); i < end; i++, y += 15.8f) {
-                    const Row& r = chat[i];
-                    if (!r.name.empty()) {
-                        // Les couleurs très sombres seraient illisibles sur ce fond.
-                        unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-                        float x = 5;
-                        for (const std::string& badge : r.badges) {
-                            gEmotes.draw(badge, x, y + 1, kBadgeRoom - 2);
-                            x += kBadgeRoom;
-                        }
-                        text(r.name, x, y, 0.45f, light < 200 ? kAccent : c);
-                    }
-                    drawPieces(r, 0, y, 0.45f, r.color ? kWhite : kGrey);
-                }
+                drawChatRows(13, 33);
             }
             box(0, 0, 320, 30, kBack);
             kBackButton.draw("<", false, 0.55f);
