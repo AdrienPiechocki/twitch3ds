@@ -56,6 +56,11 @@ const char* kSessionFile = "sdmc:/3ds/twitch3ds/session.json";
 const char* kClientFile = "sdmc:/3ds/twitch3ds/client_id.txt";
 const char* kLangFile = "sdmc:/3ds/twitch3ds/lang.txt";
 const char* kQualityFile = "sdmc:/3ds/twitch3ds/quality.txt";
+const char* kSpeedFile = "sdmc:/3ds/twitch3ds/speed.txt";
+// Option « vitesse 95 % » : la console décode un peu moins vite que le direct ; en ralentissant
+// le son (et donc l'image, réglée sur lui), elle suit sans sauter d'images.
+const float kSlowSpeed = 0.95f;
+std::atomic<bool> gSlow{false};
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
@@ -90,11 +95,15 @@ void resetAudio() {
 void audioThread(void*) {
     static short silent[Player::kMaxSamples * 2];
     double due = 0;
+    float speed = 1;
     while (!gAudio.quit) {
         bool play = gPlayer.running() && !gPaused && gPlayer.ready();
+        float wanted = gSlow ? kSlowSpeed : 1.0f;
         {
             Lock lock(gAudio.mutex);
             if (gAudio.dsp) {
+                if (wanted != speed) ndspChnSetRate(0, Player::kRate * wanted);
+                speed = wanted;
                 ndspChnSetPaused(0, !play);
                 while (play) {
                     ndspWaveBuf& w = gAudio.wave[gAudio.next];
@@ -117,7 +126,7 @@ void audioThread(void*) {
                 int n = gPlayer.decodeAudio(silent, pts);
                 if (n) {
                     gAudio.clock = pts;
-                    due = (due < now() - 0.2 ? now() : due) + n / double(Player::kRate);
+                    due = (due < now() - 0.2 ? now() : due) + n / double(Player::kRate * wanted);
                 }
             }
         }
@@ -808,7 +817,8 @@ struct App {
     static Button tabButton(int i) { return {float(i * 80), 0, 80, 30}; }
     const Button kSearchButton{60, 34, 200, 28};
     const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
-    const Button kLangButton{30, 164, 260, 28}, kQualityButton{30, 196, 260, 28};
+    const Button kLangButton{30, 164, 260, 28};
+    const Button kQualityButton{30, 196, 128, 28}, kSpeedButton{162, 196, 128, 28};
     const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
     float listTop() const { return tab == kSearch && !vodList ? 66 : 32; }
     size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
@@ -842,6 +852,8 @@ struct App {
                 if (kLoginButton.hit(x, 140) && y > 190) { loggingIn = false; message = ""; }
             } else if (kQualityButton.hit(x, y)) {
                 toggleQuality();
+            } else if (kSpeedButton.hit(x, y)) {
+                toggleSpeed();
             } else if (kLangButton.hit(x, y)) {
                 toggleLanguage();
             } else if (session.loggedIn()) {
@@ -887,6 +899,15 @@ struct App {
             float max = std::max(0.0f, rows() * 42 - (240 - listTop()));
             scroll = std::max(0.0f, std::min(scroll - dy, max));
         }
+    }
+
+    void toggleSpeed() {
+        gSlow = !gSlow;
+        if (FILE* f = fopen(kSpeedFile, "w")) {
+            fputs(gSlow ? "95" : "100", f);
+            fclose(f);
+        }
+        message = gSlow ? tr("Son et image ralentis : moins de sauts", "Slower sound and picture: fewer skips") : "";
     }
 
     void toggleQuality() {
@@ -959,7 +980,8 @@ struct App {
         }
         if (now() >= reportAt) {
             reportAt = now() + 20;
-            if (shownFrames) logf("affichage : %d images en 20 s, retard %.2f s, coeur %d %%", shownFrames, lag, cpuLimit);
+            if (shownFrames) logf("affichage : %d images en 20 s, retard %.2f s, coeur %d %%, vitesse %d %%", shownFrames, lag, cpuLimit,
+                                  gSlow ? 95 : 100);
             // Différences depuis la mesure précédente (les compteurs repartent à chaque lecture).
             int decoded = gPlayer.decodedFrames(), dropped = gPlayer.droppedFrames(),
                 skipped = gPlayer.skippedPackets(), busy = gPlayer.decodeBusyMs();
@@ -1121,8 +1143,8 @@ struct App {
             kLoginButton.draw(tr("Se connecter", "Log in"), !session.clientId.empty());
         }
         kLangButton.draw(language() == kEnglish ? "Language: English" : "Langue : Français");
-        kQualityButton.draw(twitch::highQuality() ? tr("Vidéo : 360p (essai, saccadé)", "Video: 360p (test, choppy)")
-                                                 : tr("Vidéo : 160p (conseillé)", "Video: 160p (recommended)"));
+        kQualityButton.draw(twitch::highQuality() ? tr("360p (essai)", "360p (test)") : "160p");
+        kSpeedButton.draw(gSlow ? tr("Vitesse 95 %", "Speed 95%") : tr("Vitesse 100 %", "Speed 100%"));
         text(ellipsis(message, 0.45f, 300), 12, 226, 0.45f, kWhite);
     }
 
@@ -1189,6 +1211,7 @@ int main() {
     C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     gText = C2D_TextBufNew(8192);
     gMeasure = C2D_TextBufNew(1024);
+    gSlow = readFile(kSpeedFile).compare(0, 2, "95") == 0;
     twitch::highQuality() = readFile(kQualityFile).compare(0, 3, "360") == 0;
     if (!gVideo.resize(twitch::highQuality())) gVideo.resize(twitch::highQuality() = false);
     gVideo.y2r = R_SUCCEEDED(y2rInit());
