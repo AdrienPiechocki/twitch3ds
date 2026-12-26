@@ -7,6 +7,7 @@
 #include "log.hpp"
 #include "http.hpp"
 #include "player.hpp"
+#include "thirdparty.hpp"
 #include "twitch.hpp"
 
 static void offline() {
@@ -39,6 +40,16 @@ static void offline() {
                                 "\"pagination\":{\"cursor\":\"x\"}}", live, off, cursor));
     assert(off.size() == 1 && off[0].login == "a" && off[0].viewers == -1 && cursor == "x");
     assert(!twitch::parseFollows("{\"data\":[],\"pagination\":{}}", live, off, cursor));
+    EmoteNames global, mine;
+    thirdparty::parseBttv("[{\"id\":\"abc1\",\"code\":\"catJAM\"},{\"id\":\"../x\",\"code\":\"bad\"}]", global);
+    thirdparty::parseFfz("{\"default_sets\":[3],\"sets\":{\"3\":{\"emoticons\":[{\"name\":\"LilZ\",\"urls\":{\"1\":\"https://cdn.frankerfacez.com/emote/9/1\"}}]},"
+                         "\"4\":{\"emoticons\":[{\"name\":\"privee\",\"urls\":{\"1\":\"https://cdn.frankerfacez.com/emote/8/1\"}}]}}}", global);
+    thirdparty::parse7tv("{\"data\":{\"emoteSet\":{\"emotes\":[{\"id\":\"01A\",\"name\":\"catJAM\",\"data\":{\"animated\":true}}]}},\"extensions\":{}}", mine);
+    assert(global.size() == 2 && mine["catJAM"] == "https://cdn.7tv.app/emote/01A/1x.gif");
+    m = irc::parse("@emotes=25:0-4 :a!a@a PRIVMSG #x :Kappa catJAM  LilZ, LilZ");
+    assert(irc::display(m, l));
+    thirdparty::annotate(l, mine, global);
+    assert(l.emotes.size() == 3 && l.emotes[0].id == "25" && l.emotes[1].begin == 6 && l.emotes[1].id == mine["catJAM"] && l.emotes[2].begin == 20);
     printf("hors ligne : OK\n");
 }
 
@@ -54,6 +65,30 @@ int main(int argc, char** argv) {
         EmoteImage image;
         for (int i = 0, got = 0; i < 400 && got < 3; i++) {
             if (loader.next(image)) { got++; printf("emoticone %s : %dx%d\n", image.id.c_str(), image.width, image.height); }
+            usleep(50000);
+        }
+    }
+    {
+        // Listes BTTV, FFZ et 7TV d'une vraie chaîne, puis quelques images de chaque service.
+        EmoteLoader loader;
+        loader.start();
+        loader.channel("71092938");
+        size_t last = 0;
+        for (int i = 0, still = 0; i < 600 && still < 60; i++) {
+            usleep(50000);
+            size_t n = loader.names();
+            still = n && n == last ? still + 1 : 0;
+            last = n;
+        }
+        printf("noms BTTV/FFZ/7TV : %zu\n", last);
+        ChatLine sample{"x", ":tf: peepoClap D: WideHard SteerR ZrehplaR", 1, {}};
+        loader.annotate(sample);
+        loader.request("https://cdn.betterttv.net/emote/54fa8f1401e468494b85b537/1x");
+        printf("reconnues : %zu\n", sample.emotes.size());
+        for (const Emote& e : sample.emotes) loader.request(e.id);
+        EmoteImage image;
+        for (size_t i = 0, got = 0; i < 400 && got < sample.emotes.size() + 1; i++) {
+            if (loader.next(image)) { got++; printf("  %s : %dx%d\n", image.id.c_str(), image.width, image.height); }
             usleep(50000);
         }
     }
@@ -132,6 +167,7 @@ int main(int argc, char** argv) {
 
     std::vector<ChatLine> lines;
     chat.drain(lines);
+    printf("identifiant de la chaine recu par le tchat : %s\n", chat.roomId().empty() ? "NON" : "oui");
     printf("tchat : %zu lignes", lines.size());
     if (!lines.empty()) printf(", 1re : %s%s", lines[0].name.c_str(), lines[0].text.c_str());
     printf("\n");

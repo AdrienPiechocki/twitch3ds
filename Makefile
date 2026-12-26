@@ -26,7 +26,7 @@ CFLAGS  := -g -Wall -O2 -mword-relocations -ffunction-sections $(ARCH) $(INCLUDE
 CXXFLAGS := $(CFLAGS) -fno-rtti -std=gnu++17
 ASFLAGS := -g $(ARCH)
 LDFLAGS  = -specs=3dsx.specs -g $(ARCH) -Wl,--wrap=__syscall_thread_create -Wl,-Map,$(notdir $*.map)
-LIBS    := -lcitro2d -lcitro3d -lavformat -lavcodec -lavutil -ljansson -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lpng -lz -lctru -lm
+LIBS    := -lcitro2d -lcitro3d -lavformat -lavcodec -lavutil -ljansson -lgif -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lpng -lz -lctru -lm
 LIBDIRS := $(FFMPEG) $(CTRULIB) $(PORTLIBS)
 export FFMPEG
 

@@ -3,6 +3,10 @@
 Client Twitch **non officiel** pour 2DS / 3DS (homebrew) : le stream en haut,
 la navigation et le tchat en bas.
 
+**Émoticônes** : celles de Twitch, BetterTTV, FrankerFaceZ et 7TV (globales et de
+la chaîne). Les émoticônes animées affichent leur première image. Les listes et
+les images arrivent après la vidéo, qui reste prioritaire.
+
 **Langue / Language** : français ou anglais, avec le bouton « Langue / Language »
 de l'onglet Compte. L'application démarre en anglais.
 
@@ -54,8 +58,8 @@ Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 - La lecture utilise l'interface interne du site web : Twitch ne l'autorise pas
   officiellement aux applications tierces et peut la casser à tout moment.
 - Les publicités sont diffusées.
-- Émoticônes Twitch affichées (images fixes). Celles des extensions BTTV, 7TV et
-  FFZ restent en texte, comme celles de vos propres messages.
+- Les émoticônes sont des images fixes : les animations ne sont pas jouées.
+  Dans vos propres messages, les émoticônes Twitch restent en texte.
 
 ## En cas de problème
 `/3ds/twitch3ds/log.txt` note les étapes de la dernière utilisation (sans jetons

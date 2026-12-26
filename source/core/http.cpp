@@ -83,6 +83,7 @@ Response Client::request(const std::string& url, const std::vector<std::string>&
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, long(stallSeconds));
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 32 * 1024L);
+    if (compressed) curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(c, CURLOPT_ERRORBUFFER, err);
 #ifdef __3DS__
     curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, onSocket);

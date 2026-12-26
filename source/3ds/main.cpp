@@ -237,7 +237,7 @@ struct Button {
 
 // --- Émoticônes ------------------------------------------------------------
 const size_t kMaxEmotes = 96;
-const float kEmoteSize = 15, kEmoteRoom = 17;
+const float kEmoteSize = 15, kEmoteRoom = 17, kEmoteMaxRoom = 34;
 
 struct Emotes {
     struct Entry {
@@ -251,7 +251,15 @@ struct Emotes {
     EmoteLoader loader;
     unsigned frame = 0;
 
-    void draw(const std::string& id, float x, float y) {
+    // Largeur à réserver : connue pour les émoticônes déjà chargées, carrée sinon.
+    float room(const std::string& id) {
+        auto it = cache.find(id);
+        if (it == cache.end() || !it->second.width) return kEmoteRoom;
+        float w = it->second.width * std::min(1.0f, kEmoteSize / it->second.height) + 2;
+        return std::max(kEmoteRoom, std::min(w, kEmoteMaxRoom));
+    }
+
+    void draw(const std::string& id, float x, float y, float space) {
         Entry& e = cache[id];
         e.used = frame;
         if (!e.width) {
@@ -260,7 +268,7 @@ struct Emotes {
             return;
         }
         C2D_Image image{&e.tex, &e.sub};
-        float scale = std::min(1.0f, std::min(kEmoteSize / e.height, kEmoteRoom / e.width));
+        float scale = std::min(1.0f, std::min(kEmoteSize / e.height, space / e.width));
         C2D_DrawImageAt(image, x, y, 0.5f, nullptr, scale, scale);
     }
 
@@ -279,22 +287,23 @@ struct Emotes {
             cache.erase(oldest);
         }
         Entry& e = cache[image.id];
-        if (e.width || !C3D_TexInit(&e.tex, 32, 32, GPU_RGBA8)) return;
+        int tw = image.width > 32 ? 64 : 32;  // texture double pour les émoticônes larges
+        if (e.width || !C3D_TexInit(&e.tex, tw, 32, GPU_RGBA8)) return;
         C3D_TexSetFilter(&e.tex, GPU_LINEAR, GPU_LINEAR);
         u32* out = static_cast<u32*>(e.tex.data);
-        memset(out, 0, 32 * 32 * 4);
+        memset(out, 0, tw * 32 * 4);
         for (int y = 0; y < image.height; y++)
             for (int x = 0; x < image.width; x++) {
                 // La mémoire des textures est rangée par blocs de 8x8 en ordre de Morton.
                 unsigned m = 0;
                 for (int bit = 0; bit < 3; bit++) m |= (((x >> bit) & 1) << (2 * bit)) | (((y >> bit) & 1) << (2 * bit + 1));
                 const unsigned char* p = &image.rgba[(y * image.width + x) * 4];
-                out[((y >> 3) * 4 + (x >> 3)) * 64 + m] = (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3];
+                out[((y >> 3) * (tw >> 3) + (x >> 3)) * 64 + m] = (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3];
             }
         C3D_TexFlush(&e.tex);
         e.width = image.width;
         e.height = image.height;
-        e.sub = {u16(image.width), u16(image.height), 0.0f, 1.0f, image.width / 32.0f, 1.0f - image.height / 32.0f};
+        e.sub = {u16(image.width), u16(image.height), 0.0f, 1.0f, image.width / float(tw), 1.0f - image.height / 32.0f};
         e.used = frame;
     }
 
@@ -373,6 +382,7 @@ enum Tab { kFollowed, kTop, kSearch, kAccount, kTabs };
 struct Piece {
     float x;
     std::string text, emote;  // l'un des deux
+    float room = 0;           // largeur réservée à l'émoticône
 };
 
 struct Row {
@@ -609,9 +619,10 @@ struct App {
         while (at < t.size()) {
             if (emote < line.emotes.size() && line.emotes[emote].begin == at) {
                 flush();
-                if (x + kEmoteRoom > right) newLine();
-                row.pieces.push_back({x, "", line.emotes[emote].id});
-                x += kEmoteRoom;
+                float room = gEmotes.room(line.emotes[emote].id);
+                if (x + room > right) newLine();
+                row.pieces.push_back({x, "", line.emotes[emote].id, room});
+                x += room;
                 at = line.emotes[emote++].end;
                 continue;
             }
@@ -824,7 +835,11 @@ struct App {
         if (seekTo >= 0 && now() >= seekAt) play(seekTo);
         std::vector<ChatLine> lines;
         gChat.drain(lines);
-        for (const ChatLine& l : lines) addChat(l);
+        gEmotes.loader.channel(gChat.roomId());
+        for (ChatLine& l : lines) {
+            gEmotes.loader.annotate(l);
+            addChat(l);
+        }
         AVFrame* f = nullptr;
         double clock = gAudio.clock;
         if (clock >= 0) f = gPlayer.takeFrame(clock);
@@ -994,7 +1009,7 @@ struct App {
                 }
                 for (const Piece& p : r.pieces) {
                     if (p.emote.empty()) text(p.text, p.x, y, 0.45f, r.color ? kWhite : kGrey);
-                    else gEmotes.draw(p.emote, p.x, y);
+                    else gEmotes.draw(p.emote, p.x, y, p.room);
                 }
             }
             box(0, 0, 320, 30, kBack);

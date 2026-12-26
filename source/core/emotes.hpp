@@ -4,7 +4,9 @@
 #include <deque>
 #include <string>
 #include <vector>
+#include "http.hpp"
 #include "sync.hpp"
+#include "thirdparty.hpp"
 
 struct EmoteImage {
     std::string id;
@@ -12,8 +14,8 @@ struct EmoteImage {
     std::vector<unsigned char> rgba;    // width * height * 4
 };
 
-// Décode un PNG et le réduit s'il dépasse 32x32.
-bool decodeEmote(const std::string& png, EmoteImage& out);
+// Décode un PNG ou la première image d'un GIF, et le réduit s'il dépasse 64x32.
+bool decodeEmote(const std::string& data, EmoteImage& out);
 
 class EmoteLoader {
 public:
@@ -22,13 +24,22 @@ public:
     void stop();
     bool request(const std::string& id);  // false : file pleine, redemander plus tard
     bool next(EmoteImage& out);
+    // Identifiant Twitch de la chaîne regardée : charge ses listes BTTV, FFZ et 7TV.
+    void channel(const std::string& roomId);
+    // Repère les émoticônes BTTV, FFZ et 7TV d'un message.
+    void annotate(ChatLine& line);
+    size_t names();  // nombre de noms connus
     // Suspend les téléchargements (la vidéo passe avant).
     void pause(bool on) { paused_ = on; }
 private:
     void run();
+    bool loadList(http::Client& client);  // une liste par appel ; false s'il n'y a rien à faire
     Worker worker_;
     Mutex mutex_;
     std::atomic<bool> quit_{false}, paused_{false};
     std::deque<std::string> wanted_;
     std::deque<EmoteImage> ready_;
+    EmoteNames global_, channelNames_;
+    std::string room_, set7tv_;
+    int globalStep_ = 0, channelStep_ = 0;
 };

@@ -36,6 +36,7 @@ public:
     bool send(const std::string& text);  // false en lecture seule
     bool canSend() const { return !token_.empty(); }
     void drain(std::vector<ChatLine>& out);
+    std::string roomId();  // identifiant Twitch de la chaîne, vide tant qu'il est inconnu
 private:
     void run();
     void post(const ChatLine& line);
@@ -43,7 +44,7 @@ private:
     Worker worker_;
     Mutex mutex_;
     std::atomic<bool> quit_{false};
-    std::string channel_, login_, token_;
+    std::string channel_, login_, token_, room_;
     std::vector<ChatLine> incoming_;
     std::vector<std::string> outgoing_;
 };

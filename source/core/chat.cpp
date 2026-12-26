@@ -92,6 +92,7 @@ void Chat::start(const std::string& channel, const std::string& login, const std
     token_ = login.empty() ? "" : token;
     incoming_.clear();
     outgoing_.clear();
+    room_.clear();
     quit_ = false;
     if (!worker_.start([this] { run(); })) system(tr("Tchat : mémoire insuffisante", "Chat: out of memory"));
 }
@@ -111,6 +112,11 @@ bool Chat::send(const std::string& text) {
         outgoing_.push_back(clean.substr(0, 500));
     }
     return true;
+}
+
+std::string Chat::roomId() {
+    Lock lock(mutex_);
+    return room_;
 }
 
 void Chat::drain(std::vector<ChatLine>& out) {
@@ -198,6 +204,10 @@ void Chat::run() {
                 if (m.command == "PING") sendAll(c, "PONG :tmi.twitch.tv\r\n", quit_);
                 else if (m.command == "366") { attempt = 0; system(tr("Connecté au tchat de ", "Connected to the chat of ") + channel_); }
                 else if (m.command == "RECONNECT") ok = false;
+                else if (m.command == "ROOMSTATE" && !m.tag("room-id").empty()) {
+                    Lock lock(mutex_);
+                    room_ = m.tag("room-id");
+                }
                 else if (irc::display(m, line)) post(line);
             }
             if (pending.size() > 16384) pending.clear();

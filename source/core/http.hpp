@@ -29,6 +29,7 @@ public:
     Response request(const std::string& url, const std::vector<std::string>& headers = {},
                      const std::string& post = "", const std::atomic<bool>* cancel = nullptr,
                      int stallSeconds = 15);
+    bool compressed = false;  // accepter une réponse compressée
     // Octets reçus par la requête en cours.
     size_t received() const { return received_; }
 private:
