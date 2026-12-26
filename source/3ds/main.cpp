@@ -437,6 +437,7 @@ struct App {
     bool info = false;                  // titre complet affiché à la place du tchat
     bool topDirty = true, bottomDirty = true;
     double lag = 0, skippedAt = 0, reportAt = 0;  // retard de l'image sur le son
+    int loops = 0, seen[4] = {0, 0, 0, 0};
     int shownFrames = 0;
     std::unordered_map<std::string, std::vector<Row>> wrapped;  // titres déjà mis en page
     std::vector<twitch::Vod> vods;
@@ -940,6 +941,7 @@ struct App {
         pollLogin();
         balance();
         if (!watching) return;
+        loops++;
         if (seekTo >= 0 && now() >= seekAt) play(seekTo);
         std::vector<ChatLine> lines;
         gChat.drain(lines);
@@ -957,6 +959,16 @@ struct App {
         if (now() >= reportAt) {
             reportAt = now() + 20;
             if (shownFrames) logf("affichage : %d images en 20 s, retard %.2f s, coeur %d %%", shownFrames, lag, cpuLimit);
+            // Différences depuis la mesure précédente (les compteurs repartent à chaque lecture).
+            int decoded = gPlayer.decodedFrames(), dropped = gPlayer.droppedFrames(),
+                skipped = gPlayer.skippedPackets(), busy = gPlayer.decodeBusyMs();
+            auto since = [](int now, int before) { return now >= before ? now - before : now; };
+            if (shownFrames)
+                logf("mesure : decodees %d, en retard jetees %d, sautees %d, decodeur %d ms, boucle %d, file %d",
+                     since(decoded, seen[0]), since(dropped, seen[1]), since(skipped, seen[2]), since(busy, seen[3]),
+                     loops, gPlayer.queuedFrames());
+            seen[0] = decoded; seen[1] = dropped; seen[2] = skipped; seen[3] = busy;
+            loops = 0;
             shownFrames = 0;
         }
         AVFrame* f = nullptr;

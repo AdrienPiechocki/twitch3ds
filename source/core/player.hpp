@@ -41,6 +41,11 @@ public:
     // Image trop en retard : saute à l'image clé la plus proche de l'horloge.
     bool catchUp(double clock);
     int droppedFrames() const { return dropped_; }
+    // Mesures depuis le lancement, pour le journal : où se perdent les images.
+    int decodedFrames() const { return decoded_; }
+    int skippedPackets() const { return skipped_; }  // images sautées par catchUp
+    int decodeBusyMs() const { return busyMs_; }     // temps passé dans le décodeur vidéo
+    int queuedFrames();
 
 private:
     struct Packet {
@@ -62,6 +67,7 @@ private:
     Worker net_, video_;
     Mutex mutex_, audioMutex_;
     std::atomic<bool> quit_{false}, failed_{false}, running_{false}, ended_{false};
+    std::atomic<int> skipped_{0}, busyMs_{0};
     std::atomic<int> dropped_{0}, segments_{0}, decoded_{0}, decodeErrors_{0}, rate_{0}, underruns_{0};
     std::atomic<http::Client*> downloading_{nullptr};
     std::deque<Packet> videoPackets_, audioPackets_;

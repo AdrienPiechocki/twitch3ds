@@ -3,6 +3,7 @@
 #include "http.hpp"
 #include "log.hpp"
 #include "twitch.hpp"
+#include <chrono>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -75,6 +76,7 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
     initData_.clear();
     quit_ = failed_ = ended_ = false;
     dropped_ = segments_ = decoded_ = decodeErrors_ = underruns_ = 0;
+    skipped_ = busyMs_ = 0;
     logf("lecture %s %s%s depuis %.0f s", vod ? "vod" : "direct", target.c_str(), audioOnly ? " (son seul)" : "", offset);
     ready_ = false;
     lastAudioPts_ = 0;
@@ -429,6 +431,7 @@ void Player::videoDecode() {
     logf("decodeur video %s, %d fils", c ? "ouvert" : "REFUSE", c ? c->thread_count : 0);
     if (!c || !frame) setStatus(tr("Décodeur vidéo indisponible", "Video decoder unavailable"), true);
     int sent = 0;
+    long long busy = 0;
     while (c && frame && !quit_) {
         AVPacket* packet = nullptr;
         {
@@ -439,6 +442,7 @@ void Player::videoDecode() {
             }
         }
         if (!packet) { sleepMs(4); continue; }
+        auto began = std::chrono::steady_clock::now();
         int result = avcodec_send_packet(c, packet);
         if (result < 0 && !decodeErrors_++) logf("decodage video : erreur %d", result);
         if (++sent == 150 && !decoded_) setStatus(tr("Décodeur vidéo : aucune image", "Video decoder: no picture"), true);
@@ -453,9 +457,16 @@ void Player::videoDecode() {
             }
         }
         av_packet_free(&packet);
+        busy += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
+        busyMs_ = int(busy / 1000);
     }
     av_frame_free(&frame);
     avcodec_free_context(&c);
+}
+
+int Player::queuedFrames() {
+    Lock lock(mutex_);
+    return int(frames_.size());
 }
 
 int Player::decodeAudio(short* out, double& pts) {
@@ -513,6 +524,7 @@ bool Player::catchUp(double clock) {
     for (size_t i = 1; i < videoPackets_.size(); i++) {
         const Packet& p = videoPackets_[i];
         if (!(p.packet->flags & AV_PKT_FLAG_KEY) || p.pts < clock - 0.3 || p.pts > clock + 3) continue;
+        skipped_ += int(i + frames_.size());
         for (size_t k = 0; k < i; k++) av_packet_free(&videoPackets_[k].packet);
         videoPackets_.erase(videoPackets_.begin(), videoPackets_.begin() + i);
         for (AVFrame*& f : frames_) av_frame_free(&f);
