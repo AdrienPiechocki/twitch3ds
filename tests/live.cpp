@@ -18,12 +18,6 @@ static void offline() {
     assert(s.size() == 2 && s[0].sequence == 7 && s[1].sequence == 8 && s[0].url == "https://a/1.ts" && ended);
     std::string master = "#EXT-X-STREAM-INF:BANDWIDTH=900000,VIDEO=\"360p30\"\nhi\n#EXT-X-STREAM-INF:BANDWIDTH=230000,VIDEO=\"160p30\"\nlo\n#EXT-X-STREAM-INF:BANDWIDTH=160000,VIDEO=\"audio_only\"\nson\n";
     assert(twitch::pickVariant(master, false) == "lo" && twitch::pickVariant(master, true) == "son");
-    twitch::highQuality() = true;
-    assert(twitch::pickVariant("#EXT-X-STREAM-INF:VIDEO=\"360p30\"\nmid\n#EXT-X-STREAM-INF:VIDEO=\"160p30\"\nlo\n", false) == "mid");
-    assert(twitch::pickVariant(master, false) == "hi");
-    // Sans 360p, on garde le 160p.
-    assert(twitch::pickVariant("#EXT-X-STREAM-INF:VIDEO=\"160p30\"\nlo\n", false) == "lo");
-    twitch::highQuality() = false;
     assert(twitch::pickVariant("#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO=\"chunked\"\nx\n", false).empty());
     assert(twitch::resolve("https://a.net/x/index.m3u8?q=/y", "3.ts") == "https://a.net/x/3.ts");
     assert(twitch::resolve("https://a.net/x/i.m3u8", "/z/3.ts") == "https://a.net/z/3.ts");

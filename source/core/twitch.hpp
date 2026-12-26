@@ -1,6 +1,5 @@
 // Twitch : connexion par code, listes de chaînes et adresses de lecture.
 #pragma once
-#include <atomic>
 #include <string>
 #include <vector>
 #include "http.hpp"
@@ -60,11 +59,6 @@ struct Segment {
 };
 void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended);
 std::string pickVariant(const std::string& master, bool audioOnly);
-// Essai : lire en 360p au lieu de 160p (trop lourd pour l'ancienne console).
-inline std::atomic<bool>& highQuality() {
-    static std::atomic<bool> high{false};
-    return high;
-}
 std::string cleanLogin(const std::string& input);
 // Adresse complète d'un segment cité dans la liste base.
 std::string resolve(const std::string& base, const std::string& uri);

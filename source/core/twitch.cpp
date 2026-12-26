@@ -298,27 +298,22 @@ template <class F> void eachLine(const std::string& text, F fn) {
 }
 
 std::string pickVariant(const std::string& master, bool audioOnly) {
-    std::string wanted, best, low;
+    std::string wanted, best;
     long long bestBandwidth = 0, bandwidth = 0;
-    bool exact = false, is160 = false;
-    const std::string quality = highQuality() ? "VIDEO=\"360p" : "VIDEO=\"160p";
+    bool exact = false;
     eachLine(master, [&](const std::string& line) {
         if (line.compare(0, 18, "#EXT-X-STREAM-INF:") == 0) {
             size_t b = line.find("BANDWIDTH=");
             bandwidth = b == std::string::npos ? 0 : atoll(line.c_str() + b + 10);
-            bool audio = line.find("VIDEO=\"audio_only\"") != std::string::npos;
-            is160 = line.find("VIDEO=\"160p") != std::string::npos;
-            exact = audioOnly ? audio : line.find(quality) != std::string::npos;
+            exact = line.find(audioOnly ? "VIDEO=\"audio_only\"" : "VIDEO=\"160p") != std::string::npos;
         } else if (!line.empty() && line[0] != '#') {
             if (exact) wanted = line;
-            if (is160 && !audioOnly) low = line;  // chaîne sans 360p : on garde le 160p
-            is160 = false;
             // À défaut de 160p, la console ne peut lire que le son.
             if (audioOnly && (!bestBandwidth || bandwidth < bestBandwidth)) { best = line; bestBandwidth = bandwidth; }
             exact = false;
         }
     });
-    return !wanted.empty() ? wanted : audioOnly ? best : low;
+    return !wanted.empty() ? wanted : best;
 }
 
 void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended) {

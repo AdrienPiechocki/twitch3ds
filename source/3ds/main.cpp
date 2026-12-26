@@ -55,12 +55,11 @@ const char* kDir = "sdmc:/3ds/twitch3ds";
 const char* kSessionFile = "sdmc:/3ds/twitch3ds/session.json";
 const char* kClientFile = "sdmc:/3ds/twitch3ds/client_id.txt";
 const char* kLangFile = "sdmc:/3ds/twitch3ds/lang.txt";
-const char* kQualityFile = "sdmc:/3ds/twitch3ds/quality.txt";
 const char* kSpeedFile = "sdmc:/3ds/twitch3ds/speed.txt";
-// Option « vitesse 95 % » : la console décode un peu moins vite que le direct ; en ralentissant
+// « Vitesse 95 % », active par défaut : la console décode un peu moins vite que le direct ; en ralentissant
 // le son (et donc l'image, réglée sur lui), elle suit sans sauter d'images.
 const float kSlowSpeed = 0.95f;
-std::atomic<bool> gSlow{false};
+std::atomic<bool> gSlow{true};
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
@@ -136,29 +135,18 @@ void audioThread(void*) {
 
 // --- Image -----------------------------------------------------------------
 struct Video {
-    int texW = 0, texH = 0;
+    const int texW = 512, texH = 256;  // assez pour le 160p
     C3D_Tex tex[2];
     Tex3DS_SubTexture sub;
     Handle done = 0;
     bool y2r = false;
     int shown = 0, width = 0, height = 0;
 
-    // Le 360p demande des textures quatre fois plus grandes : on ne les réserve qu'à ce moment.
-    bool resize(bool big) {
-        int w = big ? 1024 : 512, h = big ? 512 : 256;
-        if (w == texW) return true;
-        if (texW)
-            for (C3D_Tex& t : tex) C3D_TexDelete(&t);
-        texW = texH = width = shown = 0;
+    bool init() {
         for (int i = 0; i < 2; i++) {
-            if (!C3D_TexInit(&tex[i], w, h, GPU_RGB565)) {
-                if (i) C3D_TexDelete(&tex[0]);
-                return false;
-            }
+            if (!C3D_TexInit(&tex[i], texW, texH, GPU_RGB565)) return false;
             C3D_TexSetFilter(&tex[i], GPU_LINEAR, GPU_LINEAR);
         }
-        texW = w;
-        texH = h;
         return true;
     }
 
@@ -818,7 +806,7 @@ struct App {
     const Button kSearchButton{60, 34, 200, 28};
     const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
     const Button kLangButton{30, 164, 260, 28};
-    const Button kQualityButton{30, 196, 128, 28}, kSpeedButton{162, 196, 128, 28};
+    const Button kSpeedButton{30, 196, 260, 28};
     const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
     float listTop() const { return tab == kSearch && !vodList ? 66 : 32; }
     size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
@@ -850,8 +838,6 @@ struct App {
         if (tab == kAccount) {
             if (loggingIn) {
                 if (kLoginButton.hit(x, 140) && y > 190) { loggingIn = false; message = ""; }
-            } else if (kQualityButton.hit(x, y)) {
-                toggleQuality();
             } else if (kSpeedButton.hit(x, y)) {
                 toggleSpeed();
             } else if (kLangButton.hit(x, y)) {
@@ -908,19 +894,6 @@ struct App {
             fclose(f);
         }
         message = gSlow ? tr("Son et image ralentis : moins de sauts", "Slower sound and picture: fewer skips") : "";
-    }
-
-    void toggleQuality() {
-        bool high = !twitch::highQuality();
-        if (!gVideo.resize(high)) {
-            gVideo.resize(high = false);
-            message = tr("Mémoire insuffisante pour le 360p", "Not enough memory for 360p");
-        }
-        twitch::highQuality() = high;
-        if (FILE* f = fopen(kQualityFile, "w")) {
-            fputs(high ? "360" : "160", f);
-            fclose(f);
-        }
     }
 
     void toggleAudio() {
@@ -1143,7 +1116,6 @@ struct App {
             kLoginButton.draw(tr("Se connecter", "Log in"), !session.clientId.empty());
         }
         kLangButton.draw(language() == kEnglish ? "Language: English" : "Langue : Français");
-        kQualityButton.draw(twitch::highQuality() ? tr("360p (essai)", "360p (test)") : "160p");
         kSpeedButton.draw(gSlow ? tr("Vitesse 95 %", "Speed 95%") : tr("Vitesse 100 %", "Speed 100%"));
         text(ellipsis(message, 0.45f, 300), 12, 226, 0.45f, kWhite);
     }
@@ -1211,9 +1183,8 @@ int main() {
     C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     gText = C2D_TextBufNew(8192);
     gMeasure = C2D_TextBufNew(1024);
-    gSlow = readFile(kSpeedFile).compare(0, 2, "95") == 0;
-    twitch::highQuality() = readFile(kQualityFile).compare(0, 3, "360") == 0;
-    if (!gVideo.resize(twitch::highQuality())) gVideo.resize(twitch::highQuality() = false);
+    gSlow = readFile(kSpeedFile).compare(0, 3, "100") != 0;
+    gVideo.init();
     gVideo.y2r = R_SUCCEEDED(y2rInit());
     if (gVideo.y2r) {
         Y2RU_SetTransferEndInterrupt(true);
