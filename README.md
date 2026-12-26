@@ -110,3 +110,7 @@ tools/make-cia.sh
 
 Le `.cia` s'installe avec FBI sur une console à firmware personnalisé (Luma3DS),
 puis se lance depuis le menu HOME. Les réglages sont les mêmes qu'avec le `.3dsx`.
+
+## Licence
+Code sous licence [MIT](LICENSE). Exception : `tools/armv6/`, qui complète FFmpeg, est sous LGPL 2.1 ou ultérieure.
+Les bibliothèques utilisées (FFmpeg et autres) gardent leurs propres licences.
