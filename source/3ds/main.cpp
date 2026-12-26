@@ -569,7 +569,8 @@ struct App {
         if (now() >= cpuAt) {
             cpuAt = now() + 1;
             // 80 % est la mesure du prototype ; le réseau reprend sa part quand sa réserve baisse.
-            int want = !playing || audioOnly ? 30 : gPlayer.buffered() < 6 ? 60 : lag > 0.25 ? 80 : 72;
+            // Le réseau n'a la priorité que si sa réserve est vraiment basse.
+            int want = !playing || audioOnly ? 30 : gPlayer.buffered() < 3 ? 60 : lag > 0.1 ? 80 : 72;
             if (want != cpuLimit) {
                 cpuLimit = want;
                 APT_SetAppCpuTimeLimit(want);
@@ -979,7 +980,10 @@ struct App {
             topDirty = true;
             shownFrames++;
             double late = clock - f->pts / 1000000.0;
-            if (late > -5 && late < 5) lag = late;
+            if (late > -5 && late < 5) {
+                lag = late;
+                gPlayer.setLag(late);
+            }
             av_frame_free(&f);
         }
     }

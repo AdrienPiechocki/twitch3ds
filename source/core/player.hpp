@@ -46,6 +46,12 @@ public:
     int skippedPackets() const { return skipped_; }  // images sautées par catchUp
     int decodeBusyMs() const { return busyMs_; }     // temps passé dans le décodeur vidéo
     int queuedFrames();
+    // Retard de l'image affichée sur le son : au-delà d'un seuil, le décodeur saute les
+    // images dont aucune autre ne dépend, ce qui répartit les pertes au lieu de figer.
+    void setLag(double lag) {
+        if (lag > 0.25) lighten_ = true;
+        else if (lag < 0.1) lighten_ = false;
+    }
 
 private:
     struct Packet {
@@ -68,6 +74,7 @@ private:
     Mutex mutex_, audioMutex_;
     std::atomic<bool> quit_{false}, failed_{false}, running_{false}, ended_{false};
     std::atomic<int> skipped_{0}, busyMs_{0};
+    std::atomic<bool> lighten_{false};
     std::atomic<int> dropped_{0}, segments_{0}, decoded_{0}, decodeErrors_{0}, rate_{0}, underruns_{0};
     std::atomic<http::Client*> downloading_{nullptr};
     std::deque<Packet> videoPackets_, audioPackets_;
