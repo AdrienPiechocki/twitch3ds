@@ -73,6 +73,7 @@ Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 ## Écrire dans le tchat
 Le bouton « Écrire » (ou Y) ouvre un clavier dessiné par l'application : la vidéo
 continue pendant la saisie. A envoie, X efface, B ferme en gardant le brouillon.
+Le bouton en haut à droite passe d'AZERTY à QWERTY ; le choix est retenu.
 
 ## En cas de problème
 `/3ds/twitch3ds/log.txt` note les étapes de la dernière utilisation (sans jetons

@@ -58,6 +58,8 @@ const char* kLangFile = "sdmc:/3ds/twitch3ds/lang.txt";
 // La console décode un peu moins vite que le direct : en ralentissant de 5 % le son (et donc
 // l'image, réglée sur lui), elle suit sans sauter d'images.
 const float kSpeed = 0.95f;
+// Disposition du clavier du tchat choisie par l'utilisateur ; à défaut, celle de la langue.
+const char* kLayoutFile = "sdmc:/3ds/twitch3ds/keyboard.txt";
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
@@ -611,6 +613,7 @@ struct App {
             return;
         }
         typing = true;
+        frenchKeys = azerty();
         symbols = false;
         shift = 0;
         bottomDirty = true;
@@ -627,12 +630,21 @@ struct App {
     enum { kType, kShift, kErase, kPage, kSend };
     bool typing = false, symbols = false;
     int shift = 0;  // 0 minuscules, 1 une majuscule, 2 verrouillé
+    const Button kLayoutButton{224, 2, 92, 24};
+
+    static bool azerty() {
+        std::string saved = readFile(kLayoutFile);
+        if (saved.compare(0, 6, "azerty") == 0) return true;
+        if (saved.compare(0, 6, "qwerty") == 0) return false;
+        return language() == kFrench;
+    }
+    bool frenchKeys = false;  // lu à l'ouverture du clavier : pas la carte SD à chaque image
     std::string draft;
     int pressed = -1;
     double pressedUntil = 0;
 
     std::vector<Key> keyboardKeys() const {
-        const bool french = language() == kFrench;
+        const bool french = frenchKeys;
         std::string rows[3];
         if (symbols) {
             rows[0] = "1 2 3 4 5 6 7 8 9 0";
@@ -656,7 +668,7 @@ struct App {
             }
         }
         out.push_back({{0, 176, 48, 31}, symbols ? "#+=" : shift == 2 ? "MAJ" : "Maj", "", kShift});
-        if (!french && !out.empty()) out.back().label = symbols ? "#+=" : shift == 2 ? "CAPS" : "Shift";
+        if (language() != kFrench && !out.empty()) out.back().label = symbols ? "#+=" : shift == 2 ? "CAPS" : "Shift";
         out.push_back({{272, 176, 48, 31}, "<-", "", kErase});
         out.push_back({{0, 207, 56, 31}, symbols ? "abc" : "123", "", kPage});
         out.push_back({{56, 207, 32, 31}, ",", ",", kType});
@@ -682,6 +694,16 @@ struct App {
 
     void keyTap(int x, int y) {
         if (kBackButton.hit(x, y)) { typing = false; bottomDirty = true; return; }  // le brouillon reste
+        if (kLayoutButton.hit(x, y)) {
+            frenchKeys = !frenchKeys;
+            pressed = -1;
+            if (FILE* f = fopen(kLayoutFile, "w")) {
+                fputs(frenchKeys ? "azerty" : "qwerty", f);
+                fclose(f);
+            }
+            bottomDirty = true;
+            return;
+        }
         const std::vector<Key> all = keyboardKeys();
         for (size_t i = 0; i < all.size(); i++) {
             const Key& k = all[i];
@@ -703,6 +725,7 @@ struct App {
     void drawKeyboard() {
         kBackButton.draw("<", false, 0.55f);
         text("Message", 48, 6, 0.5f, kGrey);
+        kLayoutButton.draw(frenchKeys ? "AZERTY" : "QWERTY");
         drawChatRows(4, 28);
         box(2, 92, 316, 20, kPanel);
         // La fin du message reste visible.
