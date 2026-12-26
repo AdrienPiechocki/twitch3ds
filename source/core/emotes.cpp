@@ -17,8 +17,20 @@ void shrink(const std::vector<unsigned char>& full, int w, int h, EmoteImage& ou
     out.height = th;
     out.rgba.resize(size_t(tw) * th * 4);
     for (int y = 0; y < th; y++)
-        for (int x = 0; x < tw; x++)
-            memcpy(&out.rgba[(size_t(y) * tw + x) * 4], &full[(size_t(y * h / th) * w + x * w / tw) * 4], 4);
+        for (int x = 0; x < tw; x++) {
+            int x0 = x * w / tw, x1 = std::max(x0 + 1, (x + 1) * w / tw);
+            int y0 = y * h / th, y1 = std::max(y0 + 1, (y + 1) * h / th);
+            unsigned sum[3] = {0, 0, 0}, alpha = 0;
+            for (int j = y0; j < y1; j++)
+                for (int i = x0; i < x1; i++) {
+                    const unsigned char* p = &full[(size_t(j) * w + i) * 4];
+                    for (int k = 0; k < 3; k++) sum[k] += p[k] * p[3];
+                    alpha += p[3];
+                }
+            unsigned char* q = &out.rgba[(size_t(y) * tw + x) * 4];
+            for (int k = 0; k < 3; k++) q[k] = alpha ? sum[k] / alpha : 0;
+            q[3] = alpha / ((x1 - x0) * (y1 - y0));
+        }
 }
 
 bool sizeOk(int w, int h) { return w > 0 && h > 0 && w <= 256 && h <= 128; }

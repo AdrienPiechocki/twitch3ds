@@ -7,6 +7,10 @@ la navigation et le tchat en bas.
 la chaîne). Les émoticônes animées affichent leur première image. Les listes et
 les images arrivent après la vidéo, qui reste prioritaire.
 
+**Titres** : toucher le nom de la chaîne pendant la lecture affiche le titre
+complet. Les emojis (titres et tchat) sont les images [Twemoji](https://github.com/jdecked/twemoji),
+sous licence CC BY 4.0, téléchargées à la demande.
+
 **Langue / Language** : français ou anglais, avec le bouton « Langue / Language »
 de l'onglet Compte. L'application démarre en anglais.
 

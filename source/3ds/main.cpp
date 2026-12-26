@@ -1,5 +1,6 @@
 // Twitch3DS : stream en haut, navigation et tchat en bas.
 #include "../core/lang.hpp"
+#include "../core/emoji.hpp"
 #include <3ds.h>
 #include <citro2d.h>
 #include <citro3d.h>
@@ -412,6 +413,12 @@ struct App {
     bool showMemory = false;
     double chatAt = 0;  // tchat lancé une fois la vidéo partie (ou à cette heure au plus tard)
     int cpuLimit = 30;
+    double cpuAt = 0;
+    bool info = false;                  // titre complet affiché à la place du tchat
+    bool topDirty = true, bottomDirty = true;
+    double lag = 0, skippedAt = 0, reportAt = 0;  // retard de l'image sur le son
+    int shownFrames = 0;
+    std::unordered_map<std::string, std::vector<Row>> wrapped;  // titres déjà mis en page
     std::vector<twitch::Vod> vods;
     twitch::Vod vod;
     double seekTo = -1, seekAt = 0;  // déplacement demandé, appliqué après une courte pause
@@ -538,10 +545,14 @@ struct App {
     // doit en prendre une grande part que pendant la lecture, et jamais tout.
     void balance() {
         bool playing = watching && gPlayer.running() && gPlayer.ready();
-        int want = playing && !audioOnly ? 65 : 30;
-        if (want != cpuLimit) {
-            cpuLimit = want;
-            APT_SetAppCpuTimeLimit(want);
+        if (now() >= cpuAt) {
+            cpuAt = now() + 1;
+            // 80 % est la mesure du prototype ; le réseau reprend sa part quand sa réserve baisse.
+            int want = !playing || audioOnly ? 30 : gPlayer.buffered() < 6 ? 60 : lag > 0.25 ? 80 : 72;
+            if (want != cpuLimit) {
+                cpuLimit = want;
+                APT_SetAppCpuTimeLimit(want);
+            }
         }
         // Les émoticônes ne sont téléchargées que si la vidéo a de l'avance.
         gEmotes.loader.pause(watching && !gPlayer.failed() && !gPlayer.ended() && (!playing || gPlayer.buffered() < 8));
@@ -553,6 +564,7 @@ struct App {
 
     void back() {
         chatAt = 0;
+        info = false;
         gChat.stop();
         gPlayer.stop();
         resetAudio();
@@ -585,13 +597,13 @@ struct App {
         if (!trim(s).empty()) gChat.send(s);
     }
 
-    // Découpe un message en lignes de la largeur de l'écran, émoticônes comprises.
-    void addChat(const ChatLine& line) {
-        const float scale = 0.45f, right = 316;
-        std::string name = line.name.empty() ? "" : line.name + " : ";
+    // Découpe un texte en lignes de la largeur voulue, images comprises.
+    std::vector<Row> wrap(const std::string& name, unsigned color, const std::string& t,
+                          const std::vector<Emote>& emotes, float scale, float right) {
+        std::vector<Row> lines;
         float space = glyphWidth(" ") * scale;
         float x = 5 + (name.empty() ? 0 : cachedWidth(name, scale));
-        Row row{name, line.name.empty() ? 0 : line.color, {}};
+        Row row{name, color, {}};
         std::string run;  // texte en cours d'assemblage
         float runX = x;
         auto flush = [&]() {
@@ -600,8 +612,7 @@ struct App {
         };
         auto newLine = [&]() {
             flush();
-            chat.push_back(row);
-            if (chatScroll) chatScroll++;
+            lines.push_back(row);
             row = Row{"", row.color, {}};
             x = 5;
         };
@@ -623,18 +634,17 @@ struct App {
             }
         };
         size_t at = 0, emote = 0;
-        const std::string& t = line.text;
         while (at < t.size()) {
-            if (emote < line.emotes.size() && line.emotes[emote].begin == at) {
+            if (emote < emotes.size() && emotes[emote].begin == at) {
                 flush();
-                float room = gEmotes.room(line.emotes[emote].id);
+                float room = gEmotes.room(emotes[emote].id);
                 if (x + room > right) newLine();
-                row.pieces.push_back({x, "", line.emotes[emote].id, room});
+                row.pieces.push_back({x, "", emotes[emote].id, room});
                 x += room;
-                at = line.emotes[emote++].end;
+                at = emotes[emote++].end;
                 continue;
             }
-            size_t limit = emote < line.emotes.size() ? line.emotes[emote].begin : t.size();
+            size_t limit = emote < emotes.size() ? emotes[emote].begin : t.size();
             if (t[at] == ' ') {
                 if (!run.empty()) run += ' ';
                 x += space;
@@ -647,7 +657,60 @@ struct App {
             at = end;
         }
         if (!row.name.empty() || !row.pieces.empty() || !run.empty()) newLine();
+        return lines;
+    }
+
+    void addChat(const ChatLine& line) {
+        std::vector<Emote> emotes = line.emotes;
+        emoji::annotate(line.text, emotes);
+        std::string name = line.name.empty() ? "" : line.name + " : ";
+        for (Row& row : wrap(name, line.name.empty() ? 0 : line.color, line.text, emotes, 0.45f, 316)) {
+            chat.push_back(row);
+            if (chatScroll) chatScroll++;
+        }
         while (chat.size() > 120) chat.pop_front();
+        bottomDirty = true;
+    }
+
+    const std::vector<Row>& title(const std::string& text, float scale, float right) {
+        std::string key = std::to_string(int(right)) + '|' + std::to_string(int(scale * 100)) + '|' + text;
+        auto found = wrapped.find(key);
+        if (found != wrapped.end()) return found->second;
+        if (wrapped.size() > 200) wrapped.clear();
+        std::string clean = text;
+        for (char& c : clean)
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        std::vector<Emote> emotes;
+        emoji::annotate(clean, emotes);
+        return wrapped[key] = wrap("", 1, clean, emotes, scale, right);
+    }
+
+    // Une ligne mise en page ; dx décale l'ensemble.
+    void drawPieces(const Row& r, float dx, float y, float scale, unsigned color) {
+        for (const Piece& p : r.pieces) {
+            if (p.emote.empty()) text(p.text, p.x + dx, y, scale, color);
+            else gEmotes.draw(p.emote, p.x + dx, y, p.room);
+        }
+    }
+
+    // Première ligne seulement, avec « ... » si le titre continue.
+    void drawTitleLine(const std::string& t, float x, float y, float scale, float width, unsigned color) {
+        const std::vector<Row>& lines = title(t, scale, width);
+        if (lines.empty()) return;
+        drawPieces(lines[0], x - 5, y, scale, color);
+        if (lines.size() > 1) text("...", x + width - 5, y, scale, color);
+    }
+
+    void drawInfo() {
+        float y = 36;
+        for (const Row& r : title(channel.title.empty() ? std::string(tr("Titre inconnu", "Unknown title")) : channel.title, 0.55f, 314)) {
+            drawPieces(r, 0, y, 0.55f, kWhite);
+            y += 19;
+        }
+        if (!channel.game.empty()) text(ellipsis(channel.game, 0.48f, 308), 6, y + 8, 0.48f, kAccent);
+        if (channel.viewers > 0)
+            text(std::to_string(channel.viewers) + tr(" spectateurs", " viewers"), 6, y + 28, 0.45f, kGrey);
+        text(tr("Toucher pour revenir au tchat", "Tap to go back to the chat"), 6, 220, 0.42f, kGrey);
     }
 
     void login() {
@@ -731,6 +794,8 @@ struct App {
     void tap(int x, int y) {
         if (watching) {
             if (kBackButton.hit(x, y)) back();
+            else if (!vodMode && y < 30 && x >= 44 && x < 176) info = !info;
+            else if (!vodMode && info && y >= 30) info = false;
             else if (kModeButton.hit(x, y)) toggleAudio();
             else if (!vodMode) {
                 if (kWriteButton.hit(x, y)) write();
@@ -848,11 +913,26 @@ struct App {
             gEmotes.loader.annotate(l);
             addChat(l);
         }
+        // Le décodeur ne suit pas : on saute plutôt que de laisser le son prendre de l'avance.
+        if (!audioOnly && !paused && lag > 1.2 && now() - skippedAt > 4 && gPlayer.catchUp(gAudio.clock)) {
+            logf("image en retard de %.1f s : reprise a l'image cle suivante", lag);
+            skippedAt = now();
+            lag = 0;
+        }
+        if (now() >= reportAt) {
+            reportAt = now() + 20;
+            if (shownFrames) logf("affichage : %d images en 20 s, retard %.2f s, coeur %d %%", shownFrames, lag, cpuLimit);
+            shownFrames = 0;
+        }
         AVFrame* f = nullptr;
         double clock = gAudio.clock;
         if (clock >= 0) f = gPlayer.takeFrame(clock);
         if (f) {
             gVideo.convert(f);
+            topDirty = true;
+            shownFrames++;
+            double late = clock - f->pts / 1000000.0;
+            if (late > -5 && late < 5) lag = late;
             av_frame_free(&f);
         }
     }
@@ -911,7 +991,7 @@ struct App {
         for (const twitch::Vod& v : vods) {
             if (y > -42 && y < 240) {
                 box(2, y + 1, 316, 40, kPanel);
-                text(ellipsis(v.title, 0.48f, 304), 8, y + 3, 0.48f, kWhite);
+                drawTitleLine(v.title, 8, y + 3, 0.48f, 300, kWhite);
                 std::string sub = v.date + "  " + twitch::duration(v.seconds) + "  " + v.game;
                 text(ellipsis(sub, 0.4f, 304), 8, y + 22, 0.4f, kGrey);
             }
@@ -920,15 +1000,9 @@ struct App {
     }
 
     void drawVodControls() {
-        std::string rest = vod.title;
-        for (int line = 0; line < 3 && !rest.empty(); line++) {
-            size_t n = fit(rest, 0.5f, 308);
-            size_t space = n < rest.size() ? rest.rfind(' ', n) : std::string::npos;
-            if (space != std::string::npos && space > 0) n = space;
-            text(line == 2 ? ellipsis(rest, 0.5f, 308) : rest.substr(0, n), 6, 38 + line * 17, 0.5f, kWhite);
-            rest = trim(rest.substr(n));
-        }
-        text(ellipsis(vod.date + "  " + vod.game, 0.42f, 308), 6, 94, 0.42f, kGrey);
+        const std::vector<Row>& lines = title(vod.title, 0.45f, 314);
+        for (size_t i = 0; i < lines.size() && i < 4; i++) drawPieces(lines[i], 0, 34 + i * 15.5f, 0.45f, kWhite);
+        text(ellipsis(vod.date + "  " + vod.game, 0.42f, 308), 6, 98, 0.42f, kGrey);
         double end = gPlayer.length() > 0 ? gPlayer.length() : vod.seconds;
         double at = position();
         std::string times = twitch::duration(int(at)) + " / " + twitch::duration(int(end));
@@ -956,7 +1030,7 @@ struct App {
                 text(ellipsis(c.name, 0.5f, 296 - cw), 8, y + 3, 0.5f, kWhite);
                 std::string sub = c.viewers < 0 && c.title.empty() ? tr("Toucher pour les rediffusions", "Tap for past broadcasts")
                                   : c.game.empty() ? c.title : c.game + " - " + c.title;
-                text(ellipsis(sub, 0.4f, 250), 8, y + 22, 0.4f, kGrey);
+                drawTitleLine(sub, 8, y + 22, 0.4f, 250, kGrey);
                 vodButton(y).draw("VOD", true, 0.4f);
             }
             y += 42;
@@ -1005,24 +1079,25 @@ struct App {
             return;
         }
         if (watching) {
-            const int lines = 13;
-            int end = int(chat.size()) - chatScroll;
-            float y = 33;
-            for (int i = std::max(0, end - lines); i < end; i++, y += 15.8f) {
-                const Row& r = chat[i];
-                if (!r.name.empty()) {
-                    // Les couleurs très sombres seraient illisibles sur ce fond.
-                    unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-                    text(r.name, 5, y, 0.45f, light < 200 ? kAccent : c);
-                }
-                for (const Piece& p : r.pieces) {
-                    if (p.emote.empty()) text(p.text, p.x, y, 0.45f, r.color ? kWhite : kGrey);
-                    else gEmotes.draw(p.emote, p.x, y, p.room);
+            if (info) drawInfo();
+            else {
+                const int lines = 13;
+                int end = int(chat.size()) - chatScroll;
+                float y = 33;
+                for (int i = std::max(0, end - lines); i < end; i++, y += 15.8f) {
+                    const Row& r = chat[i];
+                    if (!r.name.empty()) {
+                        // Les couleurs très sombres seraient illisibles sur ce fond.
+                        unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
+                        text(r.name, 5, y, 0.45f, light < 200 ? kAccent : c);
+                    }
+                    drawPieces(r, 0, y, 0.45f, r.color ? kWhite : kGrey);
                 }
             }
             box(0, 0, 320, 30, kBack);
             kBackButton.draw("<", false, 0.55f);
-            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 124), 48, 7, 0.5f, kWhite);
+            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 104), 48, 7, 0.5f, kWhite);
+            Button{154, 4, 20, 22}.draw("i", info);
             kModeButton.draw(audioOnly ? tr("Vidéo", "Video") : tr("Son seul", "Audio only"));
             kWriteButton.draw(tr("Écrire", "Write"), gChat.canSend());
             return;
@@ -1141,15 +1216,30 @@ int main() {
         }
         app.update();
 
+        // Pendant la lecture, dessiner le tchat 60 fois par seconde prendrait le temps du
+        // décodeur : chaque écran n'est refait que s'il a changé, et au moins 4 fois par seconde.
+        static double refreshAt = 0;
+        bool all = !app.watching || down || held || up || t >= refreshAt || gEmotes.loader.hasNext();
+        if (all) refreshAt = t + 0.25;
+        bool drawTop = all || app.topDirty, drawBottom = all || app.bottomDirty;
+        app.topDirty = app.bottomDirty = false;
+        if (!drawTop && !drawBottom) {
+            svcSleepThread(4000000);
+            continue;
+        }
         C2D_TextBufClear(gText);
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
         gEmotes.update();
-        C2D_TargetClear(top, rgb(0x000000));
-        C2D_SceneBegin(top);
-        app.drawTop();
-        C2D_TargetClear(bottom, rgb(kBack));
-        C2D_SceneBegin(bottom);
-        app.drawBottom();
+        if (drawTop) {
+            C2D_TargetClear(top, rgb(0x000000));
+            C2D_SceneBegin(top);
+            app.drawTop();
+        }
+        if (drawBottom) {
+            C2D_TargetClear(bottom, rgb(kBack));
+            C2D_SceneBegin(bottom);
+            app.drawBottom();
+        }
         C3D_FrameEnd(0);
     }
 

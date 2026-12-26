@@ -38,6 +38,8 @@ public:
     int decodeAudio(short* out, double& pts);
     // Image suivante (à libérer avec av_frame_free) si son heure est venue.
     AVFrame* takeFrame(double clock);
+    // Image trop en retard : saute à l'image clé la plus proche de l'horloge.
+    bool catchUp(double clock);
     int droppedFrames() const { return dropped_; }
 
 private:

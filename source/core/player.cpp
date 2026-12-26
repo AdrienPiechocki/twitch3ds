@@ -399,6 +399,7 @@ bool Player::demux(const std::string& data, bool mp4, const std::atomic<bool>& q
                 if (!video && base_ >= 0 && basePts_ == 0) basePts_ = pts;
                 nextPts_[video] = pts + (video ? 1 / 30.0 : 1024.0 / kRate);
                 copy->pts = int64_t(pts * 1000000);
+                copy->flags = read->flags;
                 q.push_back({copy, pts});
             } else {
                 av_packet_free(&copy);
@@ -505,4 +506,18 @@ AVFrame* Player::takeFrame(double clock) {
         return f;
     }
     return nullptr;
+}
+
+bool Player::catchUp(double clock) {
+    Lock lock(mutex_);
+    for (size_t i = 1; i < videoPackets_.size(); i++) {
+        const Packet& p = videoPackets_[i];
+        if (!(p.packet->flags & AV_PKT_FLAG_KEY) || p.pts < clock - 0.3 || p.pts > clock + 3) continue;
+        for (size_t k = 0; k < i; k++) av_packet_free(&videoPackets_[k].packet);
+        videoPackets_.erase(videoPackets_.begin(), videoPackets_.begin() + i);
+        for (AVFrame*& f : frames_) av_frame_free(&f);
+        frames_.clear();
+        return true;
+    }
+    return false;
 }

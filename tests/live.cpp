@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <unistd.h>
 #include "chat.hpp"
+#include "emoji.hpp"
 #include "emotes.hpp"
 #include "log.hpp"
 #include "http.hpp"
@@ -52,6 +53,12 @@ static void offline() {
     assert(irc::display(m, l));
     thirdparty::annotate(l, mine, global);
     assert(l.emotes.size() == 3 && l.emotes[0].id == "25" && l.emotes[1].begin == 6 && l.emotes[1].id == mine["catJAM"] && l.emotes[2].begin == 20);
+    std::vector<Emote> found;
+    const std::string title = "\xf0\x9f\x94\xb4 LIVE \xf0\x9f\x87\xab\xf0\x9f\x87\xb7 \xe2\x9d\xa4\xef\xb8\x8f \xe2\x98\x85 1\xef\xb8\x8f\xe2\x83\xa3 \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x92\xbb 100%";
+    emoji::annotate(title, found);
+    const char* names[] = {"1f534", "1f1eb-1f1f7", "2764", "31-20e3", "1f468-200d-1f4bb"};
+    assert(found.size() == 5);
+    for (int i = 0; i < 5; i++) assert(found[i].id.find(std::string("/") + names[i] + ".png") != std::string::npos);
     printf("hors ligne : OK\n");
 }
 
@@ -85,11 +92,12 @@ int main(int argc, char** argv) {
         printf("noms BTTV/FFZ/7TV : %zu\n", last);
         ChatLine sample{"x", ":tf: peepoClap D: WideHard SteerR ZrehplaR", 1, {}};
         loader.annotate(sample);
+        loader.request("https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f534.png");
         loader.request("https://cdn.betterttv.net/emote/54fa8f1401e468494b85b537/1x");
         printf("reconnues : %zu\n", sample.emotes.size());
         for (const Emote& e : sample.emotes) loader.request(e.id);
         EmoteImage image;
-        for (size_t i = 0, got = 0; i < 400 && got < sample.emotes.size() + 1; i++) {
+        for (size_t i = 0, got = 0; i < 400 && got < sample.emotes.size() + 2; i++) {
             if (loader.next(image)) { got++; printf("  %s : %dx%d\n", image.id.c_str(), image.width, image.height); }
             usleep(50000);
         }

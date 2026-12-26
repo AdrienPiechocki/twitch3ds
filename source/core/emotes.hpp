@@ -24,6 +24,7 @@ public:
     void stop();
     bool request(const std::string& id);  // false : file pleine, redemander plus tard
     bool next(EmoteImage& out);
+    bool hasNext() { Lock lock(mutex_); return !ready_.empty(); }
     // Identifiant Twitch de la chaîne regardée : charge ses listes BTTV, FFZ et 7TV.
     void channel(const std::string& roomId);
     // Repère les émoticônes BTTV, FFZ et 7TV d'un message.
