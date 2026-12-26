@@ -57,7 +57,7 @@ d'époque n'est pas rejoué.
 Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 
 ## Limites
-- Vidéo en 160p uniquement, sans filtre de lissage. Certaines chaînes ne
+- Vidéo en 160p (un essai en 360p est proposé dans l'onglet Compte, saccadé sur ancienne console), sans filtre de lissage. Certaines chaînes ne
   proposent pas cette qualité : seul le son est alors possible.
 - La lecture utilise l'interface interne du site web : Twitch ne l'autorise pas
   officiellement aux applications tierces et peut la casser à tout moment.

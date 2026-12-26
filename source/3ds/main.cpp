@@ -55,6 +55,7 @@ const char* kDir = "sdmc:/3ds/twitch3ds";
 const char* kSessionFile = "sdmc:/3ds/twitch3ds/session.json";
 const char* kClientFile = "sdmc:/3ds/twitch3ds/client_id.txt";
 const char* kLangFile = "sdmc:/3ds/twitch3ds/lang.txt";
+const char* kQualityFile = "sdmc:/3ds/twitch3ds/quality.txt";
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
@@ -125,19 +126,38 @@ void audioThread(void*) {
 }
 
 // --- Image -----------------------------------------------------------------
-const int kTexW = 512, kTexH = 256;
 struct Video {
+    int texW = 0, texH = 0;
     C3D_Tex tex[2];
     Tex3DS_SubTexture sub;
     Handle done = 0;
     bool y2r = false;
     int shown = 0, width = 0, height = 0;
 
+    // Le 360p demande des textures quatre fois plus grandes : on ne les réserve qu'à ce moment.
+    bool resize(bool big) {
+        int w = big ? 1024 : 512, h = big ? 512 : 256;
+        if (w == texW) return true;
+        if (texW)
+            for (C3D_Tex& t : tex) C3D_TexDelete(&t);
+        texW = texH = width = shown = 0;
+        for (int i = 0; i < 2; i++) {
+            if (!C3D_TexInit(&tex[i], w, h, GPU_RGB565)) {
+                if (i) C3D_TexDelete(&tex[0]);
+                return false;
+            }
+            C3D_TexSetFilter(&tex[i], GPU_LINEAR, GPU_LINEAR);
+        }
+        texW = w;
+        texH = h;
+        return true;
+    }
+
     void convert(const AVFrame* f) {
         int w = (f->width + 7) & ~7, h = f->height & ~7;
         // Certains streams sont en plage complète (yuvj420p) : mêmes plans, autres coefficients.
         bool full = f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
-        if (!y2r || w > kTexW || h > kTexH || f->linesize[0] < w ||
+        if (!y2r || w > texW || h > texH || f->linesize[0] < w ||
             (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P)) {
             static bool told = false;
             if (!told) logf("image impossible a afficher : format %d, %dx%d", f->format, f->width, f->height);
@@ -158,7 +178,7 @@ struct Video {
         Y2RU_SetSendingY(f->data[0], w * h, w, f->linesize[0] - w);
         Y2RU_SetSendingU(f->data[1], w * h / 4, w / 2, f->linesize[1] - w / 2);
         Y2RU_SetSendingV(f->data[2], w * h / 4, w / 2, f->linesize[2] - w / 2);
-        Y2RU_SetReceiving(t.data, w * h * 2, w * 8 * 2, (kTexW - w) * 8 * 2);
+        Y2RU_SetReceiving(t.data, w * h * 2, w * 8 * 2, (texW - w) * 8 * 2);
         Y2RU_StartConversion();
         if (R_FAILED(svcWaitSynchronization(done, 100000000LL))) return;
         width = std::min(f->width, w);
@@ -168,7 +188,7 @@ struct Video {
 
     void draw() {
         if (!width) return;
-        sub = {u16(width), u16(height), 0.0f, 1.0f, float(width) / kTexW, 1.0f - float(height) / kTexH};
+        sub = {u16(width), u16(height), 0.0f, 1.0f, float(width) / texW, 1.0f - float(height) / texH};
         C2D_Image image{&tex[shown], &sub};
         float scale = std::min(400.0f / width, 240.0f / height);
         C2D_DrawImageAt(image, (400 - width * scale) / 2, (240 - height * scale) / 2, 0.5f, nullptr, scale, scale);
@@ -786,7 +806,7 @@ struct App {
     static Button tabButton(int i) { return {float(i * 80), 0, 80, 30}; }
     const Button kSearchButton{60, 34, 200, 28};
     const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
-    const Button kLangButton{30, 166, 260, 30};
+    const Button kLangButton{30, 164, 260, 28}, kQualityButton{30, 196, 260, 28};
     const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
     float listTop() const { return tab == kSearch && !vodList ? 66 : 32; }
     size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
@@ -818,6 +838,8 @@ struct App {
         if (tab == kAccount) {
             if (loggingIn) {
                 if (kLoginButton.hit(x, 140) && y > 190) { loggingIn = false; message = ""; }
+            } else if (kQualityButton.hit(x, y)) {
+                toggleQuality();
             } else if (kLangButton.hit(x, y)) {
                 toggleLanguage();
             } else if (session.loggedIn()) {
@@ -862,6 +884,19 @@ struct App {
         } else if (tab != kAccount || vodList) {
             float max = std::max(0.0f, rows() * 42 - (240 - listTop()));
             scroll = std::max(0.0f, std::min(scroll - dy, max));
+        }
+    }
+
+    void toggleQuality() {
+        bool high = !twitch::highQuality();
+        if (!gVideo.resize(high)) {
+            gVideo.resize(high = false);
+            message = tr("Mémoire insuffisante pour le 360p", "Not enough memory for 360p");
+        }
+        twitch::highQuality() = high;
+        if (FILE* f = fopen(kQualityFile, "w")) {
+            fputs(high ? "360" : "160", f);
+            fclose(f);
         }
     }
 
@@ -1067,7 +1102,9 @@ struct App {
             kLoginButton.draw(tr("Se connecter", "Log in"), !session.clientId.empty());
         }
         kLangButton.draw(language() == kEnglish ? "Language: English" : "Langue : Français");
-        text(ellipsis(message, 0.45f, 300), 12, 210, 0.45f, kWhite);
+        kQualityButton.draw(twitch::highQuality() ? tr("Vidéo : 360p (essai, saccadé)", "Video: 360p (test, choppy)")
+                                                 : tr("Vidéo : 160p (conseillé)", "Video: 160p (recommended)"));
+        text(ellipsis(message, 0.45f, 300), 12, 226, 0.45f, kWhite);
     }
 
     void drawBottom() {
@@ -1133,10 +1170,8 @@ int main() {
     C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     gText = C2D_TextBufNew(8192);
     gMeasure = C2D_TextBufNew(1024);
-    for (C3D_Tex& t : gVideo.tex) {
-        C3D_TexInit(&t, kTexW, kTexH, GPU_RGB565);
-        C3D_TexSetFilter(&t, GPU_LINEAR, GPU_LINEAR);
-    }
+    twitch::highQuality() = readFile(kQualityFile).compare(0, 3, "360") == 0;
+    if (!gVideo.resize(twitch::highQuality())) gVideo.resize(twitch::highQuality() = false);
     gVideo.y2r = R_SUCCEEDED(y2rInit());
     if (gVideo.y2r) {
         Y2RU_SetTransferEndInterrupt(true);
@@ -1269,7 +1304,8 @@ int main() {
         svcCloseHandle(gVideo.done);
         y2rExit();
     }
-    for (C3D_Tex& t : gVideo.tex) C3D_TexDelete(&t);
+    if (gVideo.texW)
+        for (C3D_Tex& t : gVideo.tex) C3D_TexDelete(&t);
     C2D_TextBufDelete(gText);
     C2D_TextBufDelete(gMeasure);
     C2D_Fini();

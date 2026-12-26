@@ -156,7 +156,7 @@ bool refresh(http::Client& h, Session& s, std::string& error) {
         logf("renouvellement de la session refuse : http %ld, %s", r.status, error.c_str());
         // Une application « confidentielle » exige un secret que la console n'a pas.
         if (error.find("client secret") != std::string::npos)
-            error = tr("Créez une application Twitch de type « Public »", "Create a Twitch application of the \"Public\" type");
+            error = tr("Appli non « Public » : créez-en une, reconnectez-vous", "App is not \"Public\": make a new one, log in again");
         else if ((r.status == 400 || r.status == 401) && error.find("refresh token") != std::string::npos) {
             s.clear();
             error = tr("Session expirée : reconnectez-vous", "Session expired: log in again");
@@ -298,24 +298,27 @@ template <class F> void eachLine(const std::string& text, F fn) {
 }
 
 std::string pickVariant(const std::string& master, bool audioOnly) {
-    std::string wanted, best;
+    std::string wanted, best, low;
     long long bestBandwidth = 0, bandwidth = 0;
-    bool exact = false;
+    bool exact = false, is160 = false;
+    const std::string quality = highQuality() ? "VIDEO=\"360p" : "VIDEO=\"160p";
     eachLine(master, [&](const std::string& line) {
         if (line.compare(0, 18, "#EXT-X-STREAM-INF:") == 0) {
             size_t b = line.find("BANDWIDTH=");
             bandwidth = b == std::string::npos ? 0 : atoll(line.c_str() + b + 10);
             bool audio = line.find("VIDEO=\"audio_only\"") != std::string::npos;
-            bool small = line.find("VIDEO=\"160p") != std::string::npos;
-            exact = audioOnly ? audio : small;
+            is160 = line.find("VIDEO=\"160p") != std::string::npos;
+            exact = audioOnly ? audio : line.find(quality) != std::string::npos;
         } else if (!line.empty() && line[0] != '#') {
             if (exact) wanted = line;
+            if (is160 && !audioOnly) low = line;  // chaîne sans 360p : on garde le 160p
+            is160 = false;
             // À défaut de 160p, la console ne peut lire que le son.
             if (audioOnly && (!bestBandwidth || bandwidth < bestBandwidth)) { best = line; bestBandwidth = bandwidth; }
             exact = false;
         }
     });
-    return !wanted.empty() ? wanted : best;
+    return !wanted.empty() ? wanted : audioOnly ? best : low;
 }
 
 void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended) {
