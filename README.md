@@ -32,6 +32,9 @@ Avec un compte : chaînes suivies (en direct puis hors ligne), recherche et écr
    **type de client : Public**.
 3. Copier le « Client ID » dans `/3ds/twitch3ds/client_id.txt`, ou le saisir dans
    l'onglet Compte.
+Le type de l'application doit être **Public** : une application « Confidentiel » est
+refusée dès la connexion (sa session ne pourrait pas être renouvelée).
+
 4. Onglet Compte > Se connecter : saisir le code affiché sur la page indiquée.
    Le mot de passe n'est jamais tapé sur la console.
 

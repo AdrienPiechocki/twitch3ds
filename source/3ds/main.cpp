@@ -971,6 +971,13 @@ struct App {
             http::Client h;
             std::string error;
             twitch::Poll r = twitch::devicePoll(h, s, c, error);
+            // Un renouvellement tout de suite : une application « confidentielle » ne le
+            // peut pas, et mieux vaut le dire maintenant que dans quelques heures.
+            std::string why;
+            if (r == twitch::Poll::Done && !twitch::refresh(h, s, why) && why.find("Public") != std::string::npos) {
+                r = twitch::Poll::Failed;
+                error = why;
+            }
             return [this, s, r, error] {
                 if (!loggingIn || r == twitch::Poll::Waiting) return;
                 loggingIn = false;
