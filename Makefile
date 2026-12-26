@@ -18,7 +18,7 @@ BUILD       := build
 SOURCES     := source/core source/3ds
 ROMFS       := romfs
 APP_TITLE   := Twitch3DS
-APP_DESCRIPTION := Client Twitch non officiel
+APP_DESCRIPTION := Unofficial Twitch client
 APP_AUTHOR  := Twitch3DS
 
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
@@ -51,7 +51,7 @@ all: $(BUILD)
 $(BUILD):
 	@mkdir -p $@
 clean:
-	@rm -rf $(BUILD) $(TARGET).3dsx $(TARGET).smdh $(TARGET).elf
+	@rm -rf $(BUILD) $(TARGET).3dsx $(TARGET).smdh $(TARGET).elf $(TARGET).cia
 
 else
 

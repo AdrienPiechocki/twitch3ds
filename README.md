@@ -67,3 +67,14 @@ ni mot de passe).
 `make -C tests` vérifie l'analyse des listes et du tchat sur PC ;
 `make -C tests live` essaie la lecture et le tchat contre le vrai Twitch
 (bibliothèques FFmpeg, libcurl et jansson requises).
+
+### Fichier .cia (menu HOME)
+
+Après la compilation, avec `makerom` et `bannertool` installés :
+
+```
+tools/make-cia.sh
+```
+
+Le `.cia` s'installe avec FBI sur une console à firmware personnalisé (Luma3DS),
+puis se lance depuis le menu HOME. Les réglages sont les mêmes qu'avec le `.3dsx`.
