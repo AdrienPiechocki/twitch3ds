@@ -437,7 +437,7 @@ struct App {
     bool info = false;                  // titre complet affiché à la place du tchat
     bool topDirty = true, bottomDirty = true;
     double lag = 0, skippedAt = 0, reportAt = 0;  // retard de l'image sur le son
-    int loops = 0, seen[4] = {0, 0, 0, 0};
+    int loops = 0, seen[6] = {};
     int shownFrames = 0;
     std::unordered_map<std::string, std::vector<Row>> wrapped;  // titres déjà mis en page
     std::vector<twitch::Vod> vods;
@@ -968,6 +968,9 @@ struct App {
                 logf("mesure : decodees %d, en retard jetees %d, sautees %d, decodeur %d ms, boucle %d, file %d",
                      since(decoded, seen[0]), since(dropped, seen[1]), since(skipped, seen[2]), since(busy, seen[3]),
                      loops, gPlayer.queuedFrames());
+            int sent = gPlayer.sentFrames(), free = gPlayer.disposableFrames();
+            if (shownFrames) logf("sautables sans degat : %d images sur %d", since(free, seen[5]), since(sent, seen[4]));
+            seen[4] = sent; seen[5] = free;
             seen[0] = decoded; seen[1] = dropped; seen[2] = skipped; seen[3] = busy;
             loops = 0;
             shownFrames = 0;

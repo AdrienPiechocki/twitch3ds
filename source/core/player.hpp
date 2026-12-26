@@ -12,6 +12,17 @@ extern "C" {
 #include <libavformat/avformat.h>
 }
 
+// Image H.264 (format Annex B) dont aucune autre ne dépend : la sauter ne corrompt rien.
+inline bool disposableFrame(const uint8_t* d, size_t size) {
+    for (size_t i = 0; i + 3 < size; i++) {
+        if (d[i] || d[i + 1] || d[i + 2] != 1) continue;
+        int type = d[i + 3] & 0x1f;
+        if (type >= 1 && type <= 5) return (d[i + 3] & 0x60) == 0;  // première tranche d'image
+        i += 2;
+    }
+    return false;
+}
+
 class Player {
 public:
     static const int kRate = 48000, kMaxSamples = 2048;
@@ -46,6 +57,8 @@ public:
     int skippedPackets() const { return skipped_; }  // images sautées par catchUp
     int decodeBusyMs() const { return busyMs_; }     // temps passé dans le décodeur vidéo
     int queuedFrames();
+    int sentFrames() const { return sent_; }        // images confiées au décodeur
+    int disposableFrames() const { return free_; }  // dont : sautables sans dégât
     // Retard de l'image affichée sur le son : au-delà d'un seuil, le décodeur saute les
     // images dont aucune autre ne dépend, ce qui répartit les pertes au lieu de figer.
     void setLag(double lag) {
@@ -73,7 +86,7 @@ private:
     Worker net_, video_;
     Mutex mutex_, audioMutex_;
     std::atomic<bool> quit_{false}, failed_{false}, running_{false}, ended_{false};
-    std::atomic<int> skipped_{0}, busyMs_{0};
+    std::atomic<int> skipped_{0}, busyMs_{0}, sent_{0}, free_{0};
     std::atomic<bool> lighten_{false};
     std::atomic<int> dropped_{0}, segments_{0}, decoded_{0}, decodeErrors_{0}, rate_{0}, underruns_{0};
     std::atomic<http::Client*> downloading_{nullptr};

@@ -77,6 +77,7 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
     quit_ = failed_ = ended_ = false;
     dropped_ = segments_ = decoded_ = decodeErrors_ = underruns_ = 0;
     skipped_ = busyMs_ = 0;
+    sent_ = free_ = 0;
     lighten_ = false;
     logf("lecture %s %s%s depuis %.0f s", vod ? "vod" : "direct", target.c_str(), audioOnly ? " (son seul)" : "", offset);
     ready_ = false;
@@ -445,6 +446,8 @@ void Player::videoDecode() {
         if (!packet) { sleepMs(4); continue; }
         auto began = std::chrono::steady_clock::now();
         c->skip_frame = lighten_ ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+        sent_++;
+        if (disposableFrame(packet->data, packet->size)) free_++;
         int result = avcodec_send_packet(c, packet);
         if (result < 0 && !decodeErrors_++) logf("decodage video : erreur %d", result);
         if (++sent == 150 && !decoded_) setStatus(tr("Décodeur vidéo : aucune image", "Video decoder: no picture"), true);
