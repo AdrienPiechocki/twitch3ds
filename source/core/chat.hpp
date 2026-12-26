@@ -38,6 +38,8 @@ public:
     bool send(const std::string& text);  // false en lecture seule
     bool canSend() const { return !token_.empty(); }
     void drain(std::vector<ChatLine>& out);
+    // Twitch a refusé le jeton (expiré) : à signaler une fois, pour le renouveler.
+    bool takeAuthFailure() { return authFailed_.exchange(false); }
     std::string roomId();  // identifiant Twitch de la chaîne, vide tant qu'il est inconnu
 private:
     void run();
@@ -45,7 +47,7 @@ private:
     void system(const std::string& text) { post({"", text, 0, {}}); }
     Worker worker_;
     Mutex mutex_;
-    std::atomic<bool> quit_{false};
+    std::atomic<bool> quit_{false}, authFailed_{false};
     std::string channel_, login_, token_, room_;
     std::vector<ChatLine> incoming_;
     std::vector<std::string> outgoing_;

@@ -74,10 +74,13 @@ Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 Le bouton « Écrire » (ou Y) ouvre un clavier dessiné par l'application : la vidéo
 continue pendant la saisie. A envoie, X efface, B ferme en gardant le brouillon.
 Le bouton en haut à droite passe d'AZERTY à QWERTY ; le choix est retenu.
+La touche « :) » ouvre la grille des émoticônes : celles BetterTTV, FrankerFaceZ et
+7TV de la chaîne et globales, et les plus courantes de Twitch (pas les émoticônes
+d'abonné).
 
 ## En cas de problème
 `/3ds/twitch3ds/log.txt` note les étapes de la dernière utilisation (sans jetons
-ni mot de passe).
+ni mot de passe). Celui du lancement précédent est gardé sous `log.txt.old.txt`.
 
 ## Compiler
 `make docker` (FFmpeg 7.1.1 est téléchargé et compilé la première fois).

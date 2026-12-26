@@ -1,5 +1,6 @@
 #include "lang.hpp"
 #include "chat.hpp"
+#include "log.hpp"
 #include "http.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -97,6 +98,7 @@ void Chat::start(const std::string& channel, const std::string& login, const std
     outgoing_.clear();
     room_.clear();
     quit_ = false;
+    authFailed_ = false;
     if (!worker_.start([this] { run(); })) system(tr("Tchat : mémoire insuffisante", "Chat: out of memory"));
 }
 
@@ -222,6 +224,15 @@ void Chat::run() {
                     if (color.size() == 7) me.color = unsigned(strtoul(color.c_str() + 1, nullptr, 16));
                     if (!me.color) me.color = 0x9146ff;
                     me.badges = m.tag("badges");
+                }
+                else if (m.command == "NOTICE" && !token_.empty() && !m.params.empty() &&
+                         (m.params.back().find("authentication failed") != std::string::npos ||
+                          m.params.back().find("Improperly formatted auth") != std::string::npos)) {
+                    // En attendant un nouveau jeton, le tchat reste lisible sans compte.
+                    logf("tchat : jeton refuse");
+                    token_.clear();
+                    authFailed_ = true;
+                    ok = false;
                 }
                 else if (irc::display(m, line)) post(line);
             }

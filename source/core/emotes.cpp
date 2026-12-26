@@ -8,6 +8,13 @@
 #include "log.hpp"
 
 namespace {
+// Émoticônes mondiales de Twitch les plus employées : {nom, identifiant}.
+const char* const kTwitchGlobals[][2] = {
+    {"Kappa", "25"}, {"LUL", "425618"}, {"PogChamp", "305954156"}, {"HeyGuys", "30259"},
+    {"Kreygasm", "41"}, {"NotLikeThis", "58765"}, {"4Head", "354"},
+    {"SeemsGood", "64138"}, {"VoHiYo", "81274"}, {"TwitchUnity", "196892"}, {"DansGame", "33"},
+    {"ResidentSleeper", "245"}, {"Jebaited", "114836"}, {"CoolStoryBob", "123171"}, {"TriHard", "120232"},
+};
 // Réduit à 64x32 au plus, en gardant les proportions.
 void shrink(const std::vector<unsigned char>& full, int w, int h, EmoteImage& out) {
     int tw = w, th = h;
@@ -134,7 +141,23 @@ void EmoteLoader::channel(const std::string& roomId) {
 void EmoteLoader::annotate(ChatLine& line) {
     Lock lock(mutex_);
     thirdparty::annotate(line, channelNames_, global_);
+    for (const auto& e : kTwitchGlobals) twitch_.emplace(e[0], e[1]);
+    thirdparty::annotate(line, twitch_, EmoteNames());
     thirdparty::badgeImages(line, channelBadges_, globalBadges_);
+}
+
+std::vector<std::pair<std::string, std::string>> EmoteLoader::choices() {
+    Lock lock(mutex_);
+    std::vector<std::pair<std::string, std::string>> out;
+    auto sorted = [&](const EmoteNames& names) {
+        size_t from = out.size();
+        out.insert(out.end(), names.begin(), names.end());
+        std::sort(out.begin() + from, out.end());
+    };
+    sorted(channelNames_);
+    for (const auto& e : kTwitchGlobals) out.push_back({e[0], e[1]});
+    sorted(global_);
+    return out;
 }
 
 size_t EmoteLoader::names() {

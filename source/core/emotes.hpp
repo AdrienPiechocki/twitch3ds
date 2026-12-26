@@ -30,6 +30,9 @@ public:
     // Repère les émoticônes BTTV, FFZ et 7TV d'un message.
     void annotate(ChatLine& line);
     size_t names();  // nombre de noms connus
+    // Émoticônes proposées par le clavier : {nom, image}, celles de la chaîne d'abord,
+    // puis les plus courantes de Twitch et les globales des autres services.
+    std::vector<std::pair<std::string, std::string>> choices();
     // Suspend les téléchargements (la vidéo passe avant).
     void pause(bool on) { paused_ = on; }
 private:
@@ -40,7 +43,7 @@ private:
     std::atomic<bool> quit_{false}, paused_{false};
     std::deque<std::string> wanted_;
     std::deque<EmoteImage> ready_;
-    EmoteNames global_, channelNames_, globalBadges_, channelBadges_;
+    EmoteNames global_, channelNames_, globalBadges_, channelBadges_, twitch_;
     std::string room_, set7tv_;
     int globalStep_ = 0, channelStep_ = 0;
 };

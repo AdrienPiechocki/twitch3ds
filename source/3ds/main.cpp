@@ -282,7 +282,7 @@ struct Emotes {
         return std::max(kEmoteRoom, std::min(w, kEmoteMaxRoom));
     }
 
-    void draw(const std::string& id, float x, float y, float space) {
+    void draw(const std::string& id, float x, float y, float space, float size = kEmoteSize) {
         Entry& e = cache[id];
         e.used = frame;
         if (!e.width) {
@@ -291,7 +291,7 @@ struct Emotes {
             return;
         }
         C2D_Image image{&e.tex, &e.sub};
-        float scale = std::min(1.0f, std::min(kEmoteSize / e.height, space / e.width));
+        float scale = std::min(1.0f, std::min(size / e.height, space / e.width));
         C2D_DrawImageAt(image, x, y, 0.5f, nullptr, scale, scale);
     }
 
@@ -476,6 +476,25 @@ struct App {
         }
     }
 
+    bool chatRenewed = false;
+
+    void renewChat() {
+        chatRenewed = true;
+        twitch::Session s = session;
+        std::string before = s.access, login = channel.login;
+        gJobs.start([this, s, before, login]() mutable -> std::function<void()> {
+            http::Client h;
+            std::string error;
+            bool ok = twitch::refresh(h, s, error);
+            return [this, s, before, login, ok, error] {
+                adopt(s, before);
+                if (!watching || channel.login != login) return;
+                if (ok) gChat.start(channel.login, session.login, session.access);
+                else addChat({"", error, 0, {}});
+            };
+        });
+    }
+
     // Reprend les jetons renouvelés pendant une requête.
     void adopt(const twitch::Session& s, const std::string& before) {
         // Rien à reprendre, ou le compte a changé entre-temps.
@@ -576,6 +595,7 @@ struct App {
         if (chatAt > 0 && watching && (playing || gPlayer.failed() || now() > chatAt)) {
             chatAt = 0;
             gChat.start(channel.login, session.login, session.access);
+            chatRenewed = false;
         }
     }
 
@@ -613,6 +633,7 @@ struct App {
             return;
         }
         typing = true;
+        picking = false;
         frenchKeys = azerty();
         symbols = false;
         shift = 0;
@@ -627,7 +648,11 @@ struct App {
         std::string label, value;  // value vide : touche de commande
         int action;
     };
-    enum { kType, kShift, kErase, kPage, kSend };
+    enum { kType, kShift, kErase, kPage, kSend, kEmotes, kPrev, kNext };
+    static const int kPerPage = 24;  // 8 colonnes, 3 lignes
+    bool picking = false;           // grille des émoticônes à la place des lettres
+    int emotePage = 0;
+    std::vector<std::pair<std::string, std::string>> choices;  // relevées à l'ouverture
     bool typing = false, symbols = false;
     int shift = 0;  // 0 minuscules, 1 une majuscule, 2 verrouillé
     const Button kLayoutButton{224, 2, 92, 24};
@@ -656,6 +681,18 @@ struct App {
             rows[2] = french ? "w x c v b n '" : "z x c v b n m";
         }
         std::vector<Key> out;
+        if (picking) {
+            const int pages = std::max(1, int(choices.size() + kPerPage - 1) / kPerPage);
+            for (int i = 0; i < kPerPage && emotePage * kPerPage + i < int(choices.size()); i++)
+                out.push_back({{float(i % 8 * 40), float(114 + i / 8 * 31), 40, 31}, "", choices[emotePage * kPerPage + i].first, kType});
+            out.push_back({{0, 207, 56, 31}, "abc", "", kEmotes});
+            out.push_back({{56, 207, 48, 31}, "<<", "", kPrev});
+            out.push_back({{104, 207, 64, 31}, std::to_string(emotePage + 1) + "/" + std::to_string(pages), "", kNext});
+            out.push_back({{168, 207, 48, 31}, ">>", "", kNext});
+            out.push_back({{216, 207, 48, 31}, "<-", "", kErase});
+            out.push_back({{264, 207, 56, 31}, tr("Envoyer", "Send"), "", kSend});
+            return out;
+        }
         for (int r = 0; r < 3; r++) {
             float x = r == 2 ? 48 : 0, y = 114 + r * 31;
             for (size_t at = 0; at < rows[r].size();) {
@@ -671,8 +708,9 @@ struct App {
         if (language() != kFrench && !out.empty()) out.back().label = symbols ? "#+=" : shift == 2 ? "CAPS" : "Shift";
         out.push_back({{272, 176, 48, 31}, "<-", "", kErase});
         out.push_back({{0, 207, 56, 31}, symbols ? "abc" : "123", "", kPage});
-        out.push_back({{56, 207, 32, 31}, ",", ",", kType});
-        out.push_back({{88, 207, 144, 31}, tr("espace", "space"), " ", kType});
+        out.push_back({{56, 207, 40, 31}, ":)", "", kEmotes});
+        out.push_back({{96, 207, 32, 31}, ",", ",", kType});
+        out.push_back({{128, 207, 104, 31}, tr("espace", "space"), " ", kType});
         out.push_back({{232, 207, 32, 31}, ".", ".", kType});
         out.push_back({{264, 207, 56, 31}, tr("Envoyer", "Send"), "", kSend});
         return out;
@@ -711,7 +749,22 @@ struct App {
             pressed = int(i);
             pressedUntil = now() + 0.12;
             bottomDirty = true;
-            if (k.action == kType) {
+            if (k.action == kType && picking) {
+                // Le nom d'une émoticône doit être un mot à part.
+                std::string word = (draft.empty() || draft.back() == ' ' ? "" : " ") + k.value + " ";
+                if (draft.size() + word.size() <= 500) draft += word;
+            } else if (k.action == kEmotes) {
+                picking = !picking;
+                pressed = -1;
+                if (picking) {
+                    choices = gEmotes.loader.choices();
+                    emotePage = 0;
+                }
+            } else if (k.action == kPrev || k.action == kNext) {
+                const int pages = std::max(1, int(choices.size() + kPerPage - 1) / kPerPage);
+                emotePage = (emotePage + (k.action == kNext ? 1 : pages - 1)) % pages;
+                pressed = -1;
+            } else if (k.action == kType) {
                 if (draft.size() + k.value.size() <= 500) draft += k.value;
                 if (shift == 1 && !symbols) shift = 0;
             } else if (k.action == kShift) shift = symbols ? !shift : (shift + 1) % 3;
@@ -737,9 +790,13 @@ struct App {
         }
         text(tail, 7, 95, 0.45f, kWhite);
         const std::vector<Key> all = keyboardKeys();
-        for (size_t i = 0; i < all.size(); i++)
+        for (size_t i = 0; i < all.size(); i++) {
             all[i].box.draw(all[i].label, (int(i) == pressed && now() < pressedUntil) || all[i].action == kSend,
                             all[i].action == kType && all[i].value != " " ? 0.55f : 0.42f);
+            // Dans la grille, les touches sont dans le même ordre que la liste.
+            if (picking && all[i].action == kType)
+                gEmotes.draw(choices[emotePage * kPerPage + i].second, all[i].box.x + 6, all[i].box.y + 4, 30, 23);
+        }
     }
 
     void drawChatRows(int count, float y) {
@@ -1068,6 +1125,8 @@ struct App {
         if (!watching) return;
         loops++;
         if (seekTo >= 0 && now() >= seekAt) play(seekTo);
+        // Jeton refusé par le tchat : on le renouvelle, une fois, puis on se reconnecte.
+        if (!chatRenewed && !gJobs.busy && gChat.takeAuthFailure()) renewChat();
         std::vector<ChatLine> lines;
         gChat.drain(lines);
         gEmotes.loader.channel(gChat.roomId());

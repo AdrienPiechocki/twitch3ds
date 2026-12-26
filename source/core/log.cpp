@@ -14,7 +14,11 @@ int gLines = 0;
 void logOpen(const std::string& file) {
     Lock lock(gMutex);
     if (gFile) fclose(gFile);
-    gFile = fopen(file.c_str(), "w");  // recommencé à chaque lancement
+    // Recommencé à chaque lancement ; le précédent est gardé, pour un incident passé.
+    std::string old = file + ".old.txt";
+    remove(old.c_str());
+    rename(file.c_str(), old.c_str());
+    gFile = fopen(file.c_str(), "w");
     gStart = time(nullptr);
     gLines = 0;
 }

@@ -166,6 +166,7 @@ bool refresh(http::Client& h, Session& s, std::string& error) {
     Json j(r.body);
     std::string old = s.refresh;
     storeTokens(s, j.root);
+    logf("session renouvelee");
     // Un jeton de renouvellement ne sert qu'une fois : on l'écrit sans attendre la fin
     // de la requête, sauf si le compte a changé entre-temps.
     if (!s.access.empty() && !s.file.empty()) {
