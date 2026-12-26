@@ -1,5 +1,6 @@
 #include "lang.hpp"
 #include "twitch.hpp"
+#include "log.hpp"
 #include <jansson.h>
 #include <algorithm>
 #include <cstdio>
@@ -92,8 +93,9 @@ bool fetchUser(http::Client& h, Session& s, std::string& error) {
 }
 }
 
-bool Session::load(const std::string& file) {
-    json_t* j = json_load_file(file.c_str(), 0, nullptr);
+bool Session::load(const std::string& path) {
+    file = path;
+    json_t* j = json_load_file(path.c_str(), 0, nullptr);
     if (!j) return false;
     Json owned(j);
     std::string id = str(j, "client_id");
@@ -151,11 +153,25 @@ bool refresh(http::Client& h, Session& s, std::string& error) {
                                  "&refresh_token=" + http::escape(s.refresh));
     if (!r.ok()) {
         error = apiMessage(r);
-        if (r.status == 400 || r.status == 401) { s.clear(); error = tr("Session expirée : reconnectez-vous", "Session expired: log in again"); }
+        logf("renouvellement de la session refuse : http %ld, %s", r.status, error.c_str());
+        // Une application « confidentielle » exige un secret que la console n'a pas.
+        if (error.find("client secret") != std::string::npos)
+            error = tr("Créez une application Twitch de type « Public »", "Create a Twitch application of the \"Public\" type");
+        else if ((r.status == 400 || r.status == 401) && error.find("refresh token") != std::string::npos) {
+            s.clear();
+            error = tr("Session expirée : reconnectez-vous", "Session expired: log in again");
+        }
         return false;
     }
     Json j(r.body);
+    std::string old = s.refresh;
     storeTokens(s, j.root);
+    // Un jeton de renouvellement ne sert qu'une fois : on l'écrit sans attendre la fin
+    // de la requête, sauf si le compte a changé entre-temps.
+    if (!s.access.empty() && !s.file.empty()) {
+        Session saved;
+        if (saved.load(s.file) && saved.refresh == old) s.save(s.file);
+    }
     return !s.access.empty();
 }
 
@@ -307,11 +323,16 @@ void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended)
     ended = false;
     long long sequence = 0;
     double duration = 0;
+    std::string init;
     eachLine(text, [&](const std::string& line) {
         if (line.compare(0, 22, "#EXT-X-MEDIA-SEQUENCE:") == 0) sequence = atoll(line.c_str() + 22);
         else if (line.compare(0, 8, "#EXTINF:") == 0) duration = atof(line.c_str() + 8);
         else if (line.compare(0, 14, "#EXT-X-ENDLIST") == 0) ended = true;
-        else if (!line.empty() && line[0] != '#') out.push_back({sequence++, line, duration});
+        else if (line.compare(0, 11, "#EXT-X-MAP:") == 0) {
+            size_t a = line.find("URI=\""), b = a == std::string::npos ? a : line.find('"', a + 5);
+            if (b != std::string::npos) init = line.substr(a + 5, b - a - 5);
+        }
+        else if (!line.empty() && line[0] != '#') out.push_back({sequence++, line, duration, init});
     });
 }
 

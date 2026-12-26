@@ -40,6 +40,8 @@ static void offline() {
                                 "\"pagination\":{\"cursor\":\"x\"}}", live, off, cursor));
     assert(off.size() == 1 && off[0].login == "a" && off[0].viewers == -1 && cursor == "x");
     assert(!twitch::parseFollows("{\"data\":[],\"pagination\":{}}", live, off, cursor));
+    twitch::parseMedia("#EXTM3U\n#EXT-X-MAP:URI=\"https://a/init.mp4\"\n#EXTINF:2,\nhttps://a/1.m4s\n", s, ended);
+    assert(s.size() == 1 && s[0].init == "https://a/init.mp4" && s[0].url == "https://a/1.m4s");
     EmoteNames global, mine;
     thirdparty::parseBttv("[{\"id\":\"abc1\",\"code\":\"catJAM\"},{\"id\":\"../x\",\"code\":\"bad\"}]", global);
     thirdparty::parseFfz("{\"default_sets\":[3],\"sets\":{\"3\":{\"emoticons\":[{\"name\":\"LilZ\",\"urls\":{\"1\":\"https://cdn.frankerfacez.com/emote/9/1\"}}]},"
@@ -111,7 +113,7 @@ int main(int argc, char** argv) {
     chat.start(c.login.empty() ? top[0].login : top[0].login, "", "");
     for (int mode = 0; mode < 2; mode++) {
         Player p;
-        p.start(top[0].login, mode == 1);
+        p.start(argc > 2 ? argv[2] : top[0].login, mode == 1);
         int frames = 0, blocks = 0;
         double clock = -1, first = -1, played = 0;
         int jumps = 0;

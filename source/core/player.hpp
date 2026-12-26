@@ -8,6 +8,7 @@
 #include "sync.hpp"
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
 }
 
@@ -46,7 +47,9 @@ private:
     };
     void network();
     void vodNetwork(http::Client& client);    void videoDecode();
-    bool demux(const std::string& data, const std::atomic<bool>& quit);
+    bool demux(const std::string& data, bool mp4, const std::atomic<bool>& quit);
+    // Ajoute devant un segment MP4 son en-tête ; false s'il n'a pas pu être téléchargé.
+    bool addHeader(http::Client& client, const std::string& url, std::string& segment);
     http::Response download(http::Client& client, const std::string& url);
     double primaryBuffered();
     void setStatus(const std::string& s, bool fatal = false);
@@ -61,7 +64,7 @@ private:
     std::atomic<http::Client*> downloading_{nullptr};
     std::deque<Packet> videoPackets_, audioPackets_;
     std::deque<AVFrame*> frames_;
-    std::string target_, status_;
+    std::string target_, status_, initUrl_, initData_;
     bool audioOnly_ = false, ready_ = false, vod_ = false;
     double offset_ = 0, length_ = 0;
     double base_ = -1, basePts_ = 0;  // VOD : position et horodatage du premier paquet

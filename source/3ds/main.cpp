@@ -134,7 +134,15 @@ struct Video {
 
     void convert(const AVFrame* f) {
         int w = (f->width + 7) & ~7, h = f->height & ~7;
-        if (!y2r || w > kTexW || h > kTexH || f->linesize[0] < w || f->format != AV_PIX_FMT_YUV420P) return;
+        // Certains streams sont en plage complète (yuvj420p) : mêmes plans, autres coefficients.
+        bool full = f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
+        if (!y2r || w > kTexW || h > kTexH || f->linesize[0] < w ||
+            (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P)) {
+            static bool told = false;
+            if (!told) logf("image impossible a afficher : format %d, %dx%d", f->format, f->width, f->height);
+            told = true;
+            return;
+        }
         C3D_Tex& t = tex[shown ^ 1];
         GSPGPU_FlushDataCache(f->data[0], f->linesize[0] * h);
         GSPGPU_FlushDataCache(f->data[1], f->linesize[1] * h / 2);
@@ -145,7 +153,7 @@ struct Video {
         Y2RU_SetBlockAlignment(BLOCK_8_BY_8);
         Y2RU_SetInputLineWidth(w);
         Y2RU_SetInputLines(h);
-        Y2RU_SetStandardCoefficient(COEFFICIENT_ITU_R_BT_601_SCALING);
+        Y2RU_SetStandardCoefficient(full ? COEFFICIENT_ITU_R_BT_601 : COEFFICIENT_ITU_R_BT_601_SCALING);
         Y2RU_SetSendingY(f->data[0], w * h, w, f->linesize[0] - w);
         Y2RU_SetSendingU(f->data[1], w * h / 4, w / 2, f->linesize[1] - w / 2);
         Y2RU_SetSendingV(f->data[2], w * h / 4, w / 2, f->linesize[2] - w / 2);

@@ -12,6 +12,7 @@ struct Channel {
 
 struct Session {
     std::string clientId, access, refresh, login, userId;
+    std::string file;  // fichier de la session : les jetons renouvelés y sont écrits aussitôt
     bool loggedIn() const { return !access.empty() && !login.empty(); }
     bool load(const std::string& file);
     void save(const std::string& file) const;
@@ -54,6 +55,7 @@ struct Segment {
     long long sequence = 0;
     std::string url;
     double duration = 0;
+    std::string init;  // MP4 fragmenté : en-tête commun (EXT-X-MAP) ; vide pour du MPEG-TS
 };
 void parseMedia(const std::string& text, std::vector<Segment>& out, bool& ended);
 std::string pickVariant(const std::string& master, bool audioOnly);

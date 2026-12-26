@@ -28,6 +28,16 @@ struct Memory {
     const std::string* data;
     size_t at;
 };
+int64_t seekMemory(void* opaque, int64_t offset, int whence) {
+    Memory* m = static_cast<Memory*>(opaque);
+    int64_t size = int64_t(m->data->size());
+    if (whence == AVSEEK_SIZE) return size;
+    if (whence == SEEK_CUR) offset += int64_t(m->at);
+    else if (whence == SEEK_END) offset += size;
+    if (offset < 0 || offset > size) return AVERROR(EINVAL);
+    m->at = size_t(offset);
+    return offset;
+}
 int readMemory(void* opaque, uint8_t* buf, int size) {
     Memory* m = static_cast<Memory*>(opaque);
     size_t n = std::min(size_t(size), m->data->size() - m->at);
@@ -61,6 +71,8 @@ void Player::start(const std::string& target, bool audioOnly, bool vod, double o
     basePts_ = 0;
     length_ = 0;
     audioOnly_ = audioOnly;
+    initUrl_.clear();
+    initData_.clear();
     quit_ = failed_ = ended_ = false;
     dropped_ = segments_ = decoded_ = decodeErrors_ = underruns_ = 0;
     logf("lecture %s %s%s depuis %.0f s", vod ? "vod" : "direct", target.c_str(), audioOnly ? " (son seul)" : "", offset);
@@ -181,7 +193,7 @@ bool Player::ready() {
     if (!ready_ && (buffered >= wanted || (ended_ && !q.empty()))) ready_ = true;
     else if (ready_ && q.empty() && (audioOnly_ || frames_.empty())) {
         ready_ = false;
-        if (!ended_) {
+        if (!ended_ && !quit_) {
             underruns_++;
             logf("file vide : mise en memoire (%d segments recus, %d Ko/s)", segments_.load(), rate_.load());
         }
@@ -232,7 +244,8 @@ void Player::network() {
             failures = 0;
             next = s.sequence + 1;
             lastData = time(nullptr);
-            if (!demux(seg.body, quit_)) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
+            if (!s.init.empty() && !addHeader(client, twitch::resolve(url, s.init), seg.body)) break;
+            if (!demux(seg.body, !s.init.empty(), quit_)) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
             segments_++;
             setStatus("");
         }
@@ -290,7 +303,13 @@ void Player::vodNetwork(http::Client& client) {
             Lock lock(mutex_);
             base_ = start;
         }
-        if (!demux(seg.body, quit_)) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
+        bool mp4 = !segments[i].init.empty();
+        if (mp4 && !addHeader(client, twitch::resolve(url, segments[i].init), seg.body)) {
+            if (++failures > 5) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
+            sleepMs(1000);
+            continue;
+        }
+        if (!demux(seg.body, mp4, quit_)) { setStatus(tr("Vidéo illisible", "Unreadable video"), true); return; }
         first = false;
         segments_++;
         setStatus("");
@@ -311,30 +330,66 @@ double Player::length() {
     return length_;
 }
 
-bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
+bool Player::addHeader(http::Client& client, const std::string& url, std::string& segment) {
+    if (url != initUrl_) {
+        http::Response r = client.request(url, {}, "", &quit_);
+        if (!r.ok()) {
+            logf("en-tete mp4 : %s", r.why().c_str());
+            return false;
+        }
+        initUrl_ = url;
+        initData_ = std::move(r.body);
+    }
+    segment.insert(0, initData_);
+    return true;
+}
+
+bool Player::demux(const std::string& data, bool mp4, const std::atomic<bool>& quit) {
     Memory memory{&data, 0};
     const int kBuffer = 16 * 1024;
     unsigned char* buffer = static_cast<unsigned char*>(av_malloc(kBuffer));
-    AVIOContext* io = buffer ? avio_alloc_context(buffer, kBuffer, 0, &memory, readMemory, nullptr, nullptr) : nullptr;
+    AVIOContext* io = buffer ? avio_alloc_context(buffer, kBuffer, 0, &memory, readMemory, nullptr, seekMemory) : nullptr;
     AVFormatContext* fmt = io ? avformat_alloc_context() : nullptr;
     bool ok = false;
     if (fmt) {
         fmt->pb = io;
         AVDictionary* options = nullptr;
-        // Sans cette limite, chaque image réserverait 200 Ko.
-        av_dict_set_int(&options, "max_packet_size", 16 * 1024, 0);
-        ok = avformat_open_input(&fmt, nullptr, av_find_input_format("mpegts"), &options) >= 0;
+        // Sans cette limite, chaque image MPEG-TS réserverait 200 Ko.
+        if (!mp4) av_dict_set_int(&options, "max_packet_size", 16 * 1024, 0);
+        ok = avformat_open_input(&fmt, nullptr, av_find_input_format(mp4 ? "mov" : "mpegts"), &options) >= 0;
         av_dict_free(&options);
     }
     AVPacket* read = ok ? av_packet_alloc() : nullptr;
+    // En MP4, l'image est préfixée par des longueurs et le son configuré à part : on
+    // convertit l'image au format du MPEG-TS et on joint la configuration au son.
+    AVBSFContext* annexb = nullptr;
+    bool configured = false;
     while (read && !quit && av_read_frame(fmt, read) >= 0) {
         AVStream* stream = fmt->streams[read->stream_index];
         AVMediaType type = stream->codecpar->codec_type;
         bool video = type == AVMEDIA_TYPE_VIDEO;
+        if (mp4 && video && !audioOnly_) {
+            if (!annexb) {
+                const AVBitStreamFilter* filter = av_bsf_get_by_name("h264_mp4toannexb");
+                if (!filter || av_bsf_alloc(filter, &annexb) < 0 ||
+                    avcodec_parameters_copy(annexb->par_in, stream->codecpar) < 0 || av_bsf_init(annexb) < 0)
+                    ok = false;
+            }
+            if (!ok || av_bsf_send_packet(annexb, read) < 0 || av_bsf_receive_packet(annexb, read) < 0) {
+                av_packet_unref(read);
+                continue;
+            }
+        }
         if ((video && !audioOnly_) || type == AVMEDIA_TYPE_AUDIO) {
             AVPacket* copy = av_packet_alloc();
             if (copy && av_new_packet(copy, read->size) == 0) {
                 memcpy(copy->data, read->data, read->size);
+                const AVCodecParameters* par = stream->codecpar;
+                if (mp4 && !video && !configured && par->extradata_size > 0) {
+                    uint8_t* side = av_packet_new_side_data(copy, AV_PKT_DATA_NEW_EXTRADATA, par->extradata_size);
+                    if (side) memcpy(side, par->extradata, par->extradata_size);
+                    configured = side != nullptr;
+                }
                 int64_t ts = read->pts != AV_NOPTS_VALUE ? read->pts : read->dts;
                 double pts = ts == AV_NOPTS_VALUE ? NAN : ts * av_q2d(stream->time_base);
                 Lock lock(mutex_);
@@ -352,9 +407,10 @@ bool Player::demux(const std::string& data, const std::atomic<bool>& quit) {
         av_packet_unref(read);
     }
     av_packet_free(&read);
+    av_bsf_free(&annexb);
     {
         Lock lock(mutex_);
-        logf("demux %d : en file %u images, %u son", ok, unsigned(videoPackets_.size()), unsigned(audioPackets_.size()));
+        logf("demux %s %d : en file %u images, %u son", mp4 ? "mp4" : "ts", ok, unsigned(videoPackets_.size()), unsigned(audioPackets_.size()));
     }
     if (fmt) avformat_close_input(&fmt);
     if (io) {

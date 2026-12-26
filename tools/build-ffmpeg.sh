@@ -14,7 +14,7 @@ mkdir -p /tmp/ffbuild && cd /tmp/ffbuild
   --arch=arm --cpu=mpcore --target-os=none --enable-pthreads \
   --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network \
   --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample --disable-debug \
-  --enable-decoder=h264,aac --enable-demuxer=mpegts --enable-parser=h264,aac --enable-protocol=file \
+  --enable-decoder=h264,aac --enable-demuxer=mpegts,mov --enable-bsf=h264_mp4toannexb --enable-parser=h264,aac --enable-protocol=file \
   --extra-cflags="$ARCH -mword-relocations -ffunction-sections -D__3DS__ -D_GNU_SOURCE -Wno-incompatible-pointer-types -I$DEVKITPRO/libctru/include" \
   --extra-ldflags="$ARCH -specs=3dsx.specs -L$DEVKITPRO/libctru/lib" --extra-libs="-lctru -lm"
 make -j4
