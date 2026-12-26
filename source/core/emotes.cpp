@@ -126,6 +126,7 @@ void EmoteLoader::channel(const std::string& roomId) {
     if (roomId.empty() || roomId == room_ || roomId.find_first_not_of("0123456789") != std::string::npos) return;
     room_ = roomId;
     channelNames_.clear();
+    channelBadges_.clear();
     set7tv_.clear();
     channelStep_ = 0;
 }
@@ -133,6 +134,7 @@ void EmoteLoader::channel(const std::string& roomId) {
 void EmoteLoader::annotate(ChatLine& line) {
     Lock lock(mutex_);
     thirdparty::annotate(line, channelNames_, global_);
+    thirdparty::badgeImages(line, channelBadges_, globalBadges_);
 }
 
 size_t EmoteLoader::names() {
@@ -149,16 +151,22 @@ bool EmoteLoader::loadList(http::Client& client) {
     {
         Lock lock(mutex_);
         if (room_.empty()) return false;
-        global = globalStep_ < 3;
+        global = globalStep_ < 4;
         step = global ? globalStep_ : channelStep_;
-        if (!global && step >= 4) return false;
+        if (!global && step >= 5) return false;
         room = room_;
         set = set7tv_;
     }
     const std::string kGql = "https://7tv.io/v3/gql";
     const std::string kFields = "{emotes{id name data{animated}}}}\"}";
     std::string url, post;
-    if (global) {
+    bool badges = step == (global ? 3 : 4);
+    if (badges) {
+        url = "https://gql.twitch.tv/gql";
+        const std::string fields = "{setID version imageURL(size:NORMAL)}";
+        post = global ? "{\"query\":\"{badges" + fields + "}\"}"
+                      : "{\"query\":\"{user(id:\\\"" + room + "\\\"){broadcastBadges" + fields + "}}\"}";
+    } else if (global) {
         if (step == 0) url = "https://api.betterttv.net/3/cached/emotes/global";
         else if (step == 1) url = "https://api.frankerfacez.com/v1/set/global";
         else { url = kGql; post = "{\"query\":\"{namedEmoteSet(name:GLOBAL)" + kFields; }
@@ -178,6 +186,7 @@ bool EmoteLoader::loadList(http::Client& client) {
     if (!url.empty()) {
         std::vector<std::string> headers;
         if (!post.empty()) headers.push_back("Content-Type: application/json");
+        if (badges) headers.push_back("Client-Id: kimne78kx3ncx6brgo4mv6wki5h1ko");
         r = client.request(url, headers, post, &quit_);
         // 404 : la chaîne n'a simplement pas de liste chez ce service.
         if (!r.ok() && r.status != 404) logf("liste d'emoticones %d/%d : %s", global, step, r.why().c_str());
@@ -185,7 +194,11 @@ bool EmoteLoader::loadList(http::Client& client) {
     Lock lock(mutex_);
     if (!global && room != room_) return true;  // chaîne changée entre-temps
     EmoteNames& names = global ? global_ : channelNames_;
-    if (r.ok()) {
+    if (r.ok() && badges) {
+        EmoteNames& list = global ? globalBadges_ : channelBadges_;
+        thirdparty::parseBadges(r.body, list);
+        logf("badges %d : %u", global, unsigned(list.size()));
+    } else if (r.ok()) {
         if (step == 0) thirdparty::parseBttv(r.body, names);
         else if (step == 1) thirdparty::parseFfz(r.body, names);
         else if (!global && step == 2) set7tv_ = thirdparty::parse7tvSetId(r.body);

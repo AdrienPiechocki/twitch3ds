@@ -14,6 +14,8 @@ struct ChatLine {
     std::string name, text;
     unsigned color = 0;  // 0xRRGGBB ; 0 : message du système
     std::vector<Emote> emotes;
+    std::string badges;                   // étiquette « badges » : ensemble/version,...
+    std::vector<std::string> badgeImages;  // adresses des images, une fois connues
 };
 
 namespace irc {

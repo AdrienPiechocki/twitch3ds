@@ -352,7 +352,7 @@ bool stream(http::Client& h, const char* query, const char* variable, const std:
     if (r.status == 403) { error = tr("Réservé aux abonnés ou à certaines régions", "Subscribers only or region-locked"); return false; }
     if (!r.ok()) { error = r.why(); return false; }
     url = pickVariant(r.body, audioOnly);
-    if (url.empty()) { error = audioOnly ? tr("Son indisponible", "Audio unavailable") : tr("Pas de qualité 160p : essayez « Son seul »", "No 160p quality: try \"Audio only\""); return false; }
+    if (url.empty()) { error = audioOnly ? tr("Son indisponible", "Audio unavailable") : tr("Cette chaîne ne propose pas le 160p", "This channel has no 160p quality"); return false; }
     return true;
 }
 }

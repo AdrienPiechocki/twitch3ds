@@ -3,6 +3,9 @@
 Client Twitch **non officiel** pour 2DS / 3DS (homebrew) : le stream en haut,
 la navigation et le tchat en bas.
 
+**Badges et noms** : les badges Twitch (rôles, abonnement, etc., trois au plus)
+précèdent le nom, écrit avec les majuscules choisies par son auteur.
+
 **Émoticônes** : celles de Twitch, BetterTTV, FrankerFaceZ et 7TV (globales et de
 la chaîne). Les émoticônes animées affichent leur première image. Les listes et
 les images arrivent après la vidéo, qui reste prioritaire.
@@ -46,7 +49,6 @@ d'époque n'est pas rejoué.
 |---|---|---|
 | L / R | onglet précédent / suivant | |
 | B | annuler la connexion | retour |
-| X | | vidéo / son seul |
 | Y | | écrire dans le tchat (direct) |
 | A | | direct : revenir au direct ; VOD : pause |
 | Croix gauche / droite | | VOD : -30 s / +30 s |
@@ -57,11 +59,11 @@ d'époque n'est pas rejoué.
 Tactile : toucher une chaîne pour la regarder, glisser pour faire défiler.
 
 ## Limites
-- La « vitesse 95 % » (active par défaut, réglable dans l'onglet Compte) ralentit un peu le son et
-  l'image pour que la console suive sans sauter d'images. Le retard sur le direct
-  grandit d'environ 3 secondes par minute, rattrapé par un saut de temps en temps.
+- La lecture tourne à 95 % (son et image) pour que la console suive sans sauter
+  d'images. Le retard sur le direct grandit d'environ 3 secondes par minute, rattrapé
+  par un saut de temps en temps.
 - Vidéo en 160p uniquement, sans filtre de lissage. Certaines chaînes ne
-  proposent pas cette qualité : seul le son est alors possible.
+  proposent pas cette qualité : elles ne peuvent pas être lues.
 - La lecture utilise l'interface interne du site web : Twitch ne l'autorise pas
   officiellement aux applications tierces et peut la casser à tout moment.
 - Les publicités sont diffusées.

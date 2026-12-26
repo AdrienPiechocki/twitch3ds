@@ -55,11 +55,9 @@ const char* kDir = "sdmc:/3ds/twitch3ds";
 const char* kSessionFile = "sdmc:/3ds/twitch3ds/session.json";
 const char* kClientFile = "sdmc:/3ds/twitch3ds/client_id.txt";
 const char* kLangFile = "sdmc:/3ds/twitch3ds/lang.txt";
-const char* kSpeedFile = "sdmc:/3ds/twitch3ds/speed.txt";
-// « Vitesse 95 % », active par défaut : la console décode un peu moins vite que le direct ; en ralentissant
-// le son (et donc l'image, réglée sur lui), elle suit sans sauter d'images.
-const float kSlowSpeed = 0.95f;
-std::atomic<bool> gSlow{true};
+// La console décode un peu moins vite que le direct : en ralentissant de 5 % le son (et donc
+// l'image, réglée sur lui), elle suit sans sauter d'images.
+const float kSpeed = 0.95f;
 
 double now() { return svcGetSystemTick() / double(SYSCLOCK_ARM11); }
 
@@ -94,15 +92,11 @@ void resetAudio() {
 void audioThread(void*) {
     static short silent[Player::kMaxSamples * 2];
     double due = 0;
-    float speed = 1;
     while (!gAudio.quit) {
         bool play = gPlayer.running() && !gPaused && gPlayer.ready();
-        float wanted = gSlow ? kSlowSpeed : 1.0f;
         {
             Lock lock(gAudio.mutex);
             if (gAudio.dsp) {
-                if (wanted != speed) ndspChnSetRate(0, Player::kRate * wanted);
-                speed = wanted;
                 ndspChnSetPaused(0, !play);
                 while (play) {
                     ndspWaveBuf& w = gAudio.wave[gAudio.next];
@@ -125,7 +119,7 @@ void audioThread(void*) {
                 int n = gPlayer.decodeAudio(silent, pts);
                 if (n) {
                     gAudio.clock = pts;
-                    due = (due < now() - 0.2 ? now() : due) + n / double(Player::kRate * wanted);
+                    due = (due < now() - 0.2 ? now() : due) + n / double(Player::kRate * kSpeed);
                 }
             }
         }
@@ -264,6 +258,7 @@ struct Button {
 // --- Émoticônes ------------------------------------------------------------
 const size_t kMaxEmotes = 96;
 const float kEmoteSize = 15, kEmoteRoom = 17, kEmoteMaxRoom = 34;
+const float kBadgeRoom = 14;  // un badge et sa marge
 
 struct Emotes {
     struct Entry {
@@ -415,11 +410,12 @@ struct Row {
     std::string name;
     unsigned color;  // couleur du nom ; 0 : ligne système
     std::vector<Piece> pieces;
+    std::vector<std::string> badges;  // images placées devant le nom
 };
 
 struct App {
     twitch::Session session;
-    bool watching = false, audioOnly = false, quit = false;
+    bool watching = false, quit = false;
     Tab tab = kTop;
     std::vector<twitch::Channel> list[3];
     std::string message;
@@ -537,7 +533,7 @@ struct App {
         gVideo.width = 0;
         gThreadsMade = 0;
         seekTo = -1;
-        gPlayer.start(vodMode ? vod.id : channel.login, audioOnly, vodMode, offset);
+        gPlayer.start(vodMode ? vod.id : channel.login, false, vodMode, offset);
     }
 
     void watch(const twitch::Channel& c) {
@@ -567,7 +563,7 @@ struct App {
             cpuAt = now() + 1;
             // 80 % est la mesure du prototype ; le réseau reprend sa part quand sa réserve baisse.
             // Le réseau n'a la priorité que si sa réserve est vraiment basse.
-            int want = !playing || audioOnly ? 30 : gPlayer.buffered() < 3 ? 60 : lag > 0.1 ? 80 : 72;
+            int want = !playing ? 30 : gPlayer.buffered() < 3 ? 60 : lag > 0.1 ? 80 : 72;
             if (want != cpuLimit) {
                 cpuLimit = want;
                 APT_SetAppCpuTimeLimit(want);
@@ -618,11 +614,12 @@ struct App {
 
     // Découpe un texte en lignes de la largeur voulue, images comprises.
     std::vector<Row> wrap(const std::string& name, unsigned color, const std::string& t,
-                          const std::vector<Emote>& emotes, float scale, float right) {
+                          const std::vector<Emote>& emotes, float scale, float right,
+                          const std::vector<std::string>& badges = {}) {
         std::vector<Row> lines;
         float space = glyphWidth(" ") * scale;
-        float x = 5 + (name.empty() ? 0 : cachedWidth(name, scale));
-        Row row{name, color, {}};
+        float x = 5 + (name.empty() ? 0 : cachedWidth(name, scale) + badges.size() * kBadgeRoom);
+        Row row{name, color, {}, badges};
         std::string run;  // texte en cours d'assemblage
         float runX = x;
         auto flush = [&]() {
@@ -632,7 +629,7 @@ struct App {
         auto newLine = [&]() {
             flush();
             lines.push_back(row);
-            row = Row{"", row.color, {}};
+            row = Row{"", row.color, {}, {}};
             x = 5;
         };
         auto word = [&](std::string w) {
@@ -683,7 +680,7 @@ struct App {
         std::vector<Emote> emotes = line.emotes;
         emoji::annotate(line.text, emotes);
         std::string name = line.name.empty() ? "" : line.name + " : ";
-        for (Row& row : wrap(name, line.name.empty() ? 0 : line.color, line.text, emotes, 0.45f, 316)) {
+        for (Row& row : wrap(name, line.name.empty() ? 0 : line.color, line.text, emotes, 0.45f, 316, line.badgeImages)) {
             chat.push_back(row);
             if (chatScroll) chatScroll++;
         }
@@ -806,17 +803,15 @@ struct App {
     const Button kSearchButton{60, 34, 200, 28};
     const Button kIdButton{30, 84, 260, 34}, kLoginButton{30, 124, 260, 34};
     const Button kLangButton{30, 164, 260, 28};
-    const Button kSpeedButton{30, 196, 260, 28};
-    const Button kBackButton{0, 0, 44, 30}, kModeButton{176, 0, 74, 30}, kWriteButton{250, 0, 70, 30};
+    const Button kBackButton{0, 0, 44, 30}, kWriteButton{250, 0, 70, 30};
     float listTop() const { return tab == kSearch && !vodList ? 66 : 32; }
     size_t rows() const { return vodList ? vods.size() : list[tab].size(); }
 
     void tap(int x, int y) {
         if (watching) {
             if (kBackButton.hit(x, y)) back();
-            else if (!vodMode && y < 30 && x >= 44 && x < 176) info = !info;
+            else if (!vodMode && y < 30 && x >= 44 && x < 250) info = !info;
             else if (!vodMode && info && y >= 30) info = false;
-            else if (kModeButton.hit(x, y)) toggleAudio();
             else if (!vodMode) {
                 if (kWriteButton.hit(x, y)) write();
             } else if (kRewind.hit(x, y)) seek(position() - 30);
@@ -838,8 +833,6 @@ struct App {
         if (tab == kAccount) {
             if (loggingIn) {
                 if (kLoginButton.hit(x, 140) && y > 190) { loggingIn = false; message = ""; }
-            } else if (kSpeedButton.hit(x, y)) {
-                toggleSpeed();
             } else if (kLangButton.hit(x, y)) {
                 toggleLanguage();
             } else if (session.loggedIn()) {
@@ -887,27 +880,11 @@ struct App {
         }
     }
 
-    void toggleSpeed() {
-        gSlow = !gSlow;
-        if (FILE* f = fopen(kSpeedFile, "w")) {
-            fputs(gSlow ? "95" : "100", f);
-            fclose(f);
-        }
-        message = gSlow ? tr("Son et image ralentis : moins de sauts", "Slower sound and picture: fewer skips") : "";
-    }
-
-    void toggleAudio() {
-        double at = vodMode ? position() : 0;
-        audioOnly = !audioOnly;
-        play(at);
-    }
-
     void keys(u32 down) {
         if (down & KEY_START) quit = true;
         if (down & KEY_SELECT) showMemory = !showMemory;
         if (watching) {
             if (down & KEY_B) back();
-            else if (down & KEY_X) toggleAudio();
             else if (vodMode) {
                 if (down & KEY_A) togglePause();
                 if (down & KEY_DLEFT) seek(position() - 30);
@@ -946,15 +923,14 @@ struct App {
             addChat(l);
         }
         // Le décodeur ne suit pas : on saute plutôt que de laisser le son prendre de l'avance.
-        if (!audioOnly && !paused && lag > 1.2 && now() - skippedAt > 4 && gPlayer.catchUp(gAudio.clock)) {
+        if (!paused && lag > 1.2 && now() - skippedAt > 4 && gPlayer.catchUp(gAudio.clock)) {
             logf("image en retard de %.1f s : reprise a l'image cle suivante", lag);
             skippedAt = now();
             lag = 0;
         }
         if (now() >= reportAt) {
             reportAt = now() + 20;
-            if (shownFrames) logf("affichage : %d images en 20 s, retard %.2f s, coeur %d %%, vitesse %d %%", shownFrames, lag, cpuLimit,
-                                  gSlow ? 95 : 100);
+            if (shownFrames) logf("affichage : %d images en 20 s, retard %.2f s, coeur %d %%", shownFrames, lag, cpuLimit);
             // Différences depuis la mesure précédente (les compteurs repartent à chaque lecture).
             int decoded = gPlayer.decodedFrames(), dropped = gPlayer.droppedFrames(),
                 skipped = gPlayer.skippedPackets(), busy = gPlayer.decodeBusyMs();
@@ -1018,11 +994,10 @@ struct App {
             text(who, 200 - textWidth(who, 0.5f) / 2, 130, 0.5f, kGrey);
             return;
         }
-        if (!audioOnly) gVideo.draw();
+        gVideo.draw();
         std::string status = gPlayer.status();
         if (status.empty() && !gPlayer.ready()) status = gPlayer.ended() ? tr("Fin de la vidéo", "End of the video") : tr("Mise en mémoire...", "Buffering...");
         if (paused) status = "Pause";
-        if (status.empty() && audioOnly) status = tr("Son seul", "Audio only");
         static double waiting = 0;
         if (status.empty() || gPlayer.ready() || paused) waiting = now();
         if (showMemory || now() - waiting > 8) {
@@ -1065,6 +1040,18 @@ struct App {
         kForward.draw("+30 s");
         kLongRewind.draw("-5 min");
         kLongForward.draw("+5 min");
+    }
+
+    // « Chargement... » et erreurs : au milieu d'une liste vide, sinon dans un bandeau en
+    // bas, pour ne rien écrire par-dessus les noms.
+    void drawNotice() {
+        if (message.empty()) return;
+        float y = listTop() + 40;
+        if (rows()) {
+            box(0, 222, 320, 18, kBack);
+            y = 224;
+        }
+        text(ellipsis(message, 0.45f, 300), 12, y, 0.45f, kWhite);
     }
 
     void drawList() {
@@ -1116,7 +1103,6 @@ struct App {
             kLoginButton.draw(tr("Se connecter", "Log in"), !session.clientId.empty());
         }
         kLangButton.draw(language() == kEnglish ? "Language: English" : "Langue : Français");
-        kSpeedButton.draw(gSlow ? tr("Vitesse 95 %", "Speed 95%") : tr("Vitesse 100 %", "Speed 100%"));
         text(ellipsis(message, 0.45f, 300), 12, 226, 0.45f, kWhite);
     }
 
@@ -1124,8 +1110,7 @@ struct App {
         if (watching && vodMode) {
             drawVodControls();
             kBackButton.draw("<", false, 0.55f);
-            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 118), 50, 7, 0.5f, kWhite);
-            kModeButton.draw(audioOnly ? tr("Vidéo", "Video") : tr("Son seul", "Audio only"));
+            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 260), 50, 7, 0.5f, kWhite);
             return;
         }
         if (watching) {
@@ -1139,16 +1124,20 @@ struct App {
                     if (!r.name.empty()) {
                         // Les couleurs très sombres seraient illisibles sur ce fond.
                         unsigned c = r.color, light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-                        text(r.name, 5, y, 0.45f, light < 200 ? kAccent : c);
+                        float x = 5;
+                        for (const std::string& badge : r.badges) {
+                            gEmotes.draw(badge, x, y + 1, kBadgeRoom - 2);
+                            x += kBadgeRoom;
+                        }
+                        text(r.name, x, y, 0.45f, light < 200 ? kAccent : c);
                     }
                     drawPieces(r, 0, y, 0.45f, r.color ? kWhite : kGrey);
                 }
             }
             box(0, 0, 320, 30, kBack);
             kBackButton.draw("<", false, 0.55f);
-            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 104), 48, 7, 0.5f, kWhite);
-            Button{154, 4, 20, 22}.draw("i", info);
-            kModeButton.draw(audioOnly ? tr("Vidéo", "Video") : tr("Son seul", "Audio only"));
+            text(ellipsis(channel.name.empty() ? channel.login : channel.name, 0.5f, 170), 48, 7, 0.5f, kWhite);
+            Button{226, 4, 20, 22}.draw("i", info);
             kWriteButton.draw(tr("Écrire", "Write"), gChat.canSend());
             return;
         }
@@ -1157,7 +1146,7 @@ struct App {
             box(0, 0, 320, listTop(), kBack);
             kVodBack.draw("<", false, 0.55f);
             text(ellipsis(std::string(tr("VOD de ", "VODs of ")) + (channel.name.empty() ? channel.login : channel.name), 0.5f, 260), 52, 7, 0.5f, kWhite);
-            if (!message.empty()) text(ellipsis(message, 0.45f, 300), 12, listTop() + 40, 0.45f, kWhite);
+            drawNotice();
             return;
         }
         if (tab == kAccount) {
@@ -1166,7 +1155,7 @@ struct App {
             drawList();
             box(0, 0, 320, listTop(), kBack);
             if (tab == kSearch) kSearchButton.draw(session.loggedIn() ? tr("Chercher...", "Search...") : tr("Ouvrir une chaîne...", "Open a channel..."), true);
-            if (!message.empty()) text(ellipsis(message, 0.45f, 300), 12, listTop() + 40, 0.45f, kWhite);
+            drawNotice();
         }
         const char* names[kTabs] = {tr("Suivis", "Followed"), tr("En direct", "Live"), tr("Chercher", "Search"), tr("Compte", "Account")};
         for (int i = 0; i < kTabs; i++) tabButton(i).draw(names[i], i == tab);
@@ -1183,7 +1172,6 @@ int main() {
     C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     gText = C2D_TextBufNew(8192);
     gMeasure = C2D_TextBufNew(1024);
-    gSlow = readFile(kSpeedFile).compare(0, 3, "100") != 0;
     gVideo.init();
     gVideo.y2r = R_SUCCEEDED(y2rInit());
     if (gVideo.y2r) {
@@ -1206,7 +1194,7 @@ int main() {
         gAudio.data = static_cast<s16*>(linearAlloc(kBuffers * Player::kMaxSamples * 4));
         ndspSetOutputMode(NDSP_OUTPUT_STEREO);
         ndspChnReset(0);
-        ndspChnSetRate(0, Player::kRate);
+        ndspChnSetRate(0, Player::kRate * kSpeed);
         ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
         for (int i = 0; i < kBuffers; i++) {
             gAudio.wave[i] = ndspWaveBuf();

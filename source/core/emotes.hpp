@@ -40,7 +40,7 @@ private:
     std::atomic<bool> quit_{false}, paused_{false};
     std::deque<std::string> wanted_;
     std::deque<EmoteImage> ready_;
-    EmoteNames global_, channelNames_;
+    EmoteNames global_, channelNames_, globalBadges_, channelBadges_;
     std::string room_, set7tv_;
     int globalStep_ = 0, channelStep_ = 0;
 };

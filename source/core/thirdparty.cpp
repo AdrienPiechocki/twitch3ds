@@ -117,4 +117,31 @@ void annotate(ChatLine& line, const EmoteNames& channel, const EmoteNames& globa
     line.emotes.insert(line.emotes.end(), found.begin(), found.end());
     std::sort(line.emotes.begin(), line.emotes.end(), [](const Emote& a, const Emote& b) { return a.begin < b.begin; });
 }
+
+void parseBadges(const std::string& json, EmoteNames& out) {
+    json_t* root = json_loads(json.c_str(), 0, nullptr);
+    json_t* data = json_object_get(root, "data");
+    json_t* list = json_object_get(data, "badges");
+    if (!list) list = json_object_get(json_object_get(data, "user"), "broadcastBadges");
+    size_t i;
+    json_t* b;
+    json_array_foreach(list, i, b) {
+        std::string url = str(b, "imageURL");
+        if (url.compare(0, 36, "https://static-cdn.jtvnw.net/badges/") == 0)
+            add(out, str(b, "setID") + "/" + str(b, "version"), url);
+    }
+    json_decref(root);
+}
+
+void badgeImages(ChatLine& line, const EmoteNames& channel, const EmoteNames& global) {
+    const std::string& t = line.badges;
+    for (size_t at = 0; at < t.size() && line.badgeImages.size() < 3;) {
+        size_t end = std::min(t.find(',', at), t.size());
+        std::string key = t.substr(at, end - at);
+        auto it = channel.find(key);
+        if (it != channel.end()) line.badgeImages.push_back(it->second);
+        else if ((it = global.find(key)) != global.end()) line.badgeImages.push_back(it->second);
+        at = end + 1;
+    }
+}
 }

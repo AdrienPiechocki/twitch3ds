@@ -24,6 +24,16 @@ static void offline() {
     assert(twitch::resolve("https://a.net/x", "https://b/3.ts") == "https://b/3.ts");
     assert(twitch::duration(3723) == "1:02:03" && twitch::duration(65) == "1:05");
     assert(twitch::cleanLogin(" Foo_Bar/../9 ") == "foo_bar9");
+    {
+        ChatLine b;
+        assert(irc::display(irc::parse("@badges=moderator/1,subscriber/12,x/1;display-name=BoB :bob!bob@x PRIVMSG #c :yo"), b));
+        assert(b.name == "BoB" && b.badges == "moderator/1,subscriber/12,x/1");
+        EmoteNames global, channel;
+        thirdparty::parseBadges("{\"data\":{\"badges\":[{\"setID\":\"moderator\",\"version\":\"1\",\"imageURL\":\"https://static-cdn.jtvnw.net/badges/v1/m/1\"},{\"setID\":\"subscriber\",\"version\":\"12\",\"imageURL\":\"https://static-cdn.jtvnw.net/badges/v1/g/1\"}]}}", global);
+        thirdparty::parseBadges("{\"data\":{\"user\":{\"broadcastBadges\":[{\"setID\":\"subscriber\",\"version\":\"12\",\"imageURL\":\"https://static-cdn.jtvnw.net/badges/v1/s/1\"}]}}}", channel);
+        thirdparty::badgeImages(b, channel, global);
+        assert(b.badgeImages.size() == 2 && b.badgeImages[1] == "https://static-cdn.jtvnw.net/badges/v1/s/1");
+    }
     irc::Message m = irc::parse("@color=#FF0000;display-name=Zoé :zoe!zoe@zoe.tmi.twitch.tv PRIVMSG #x :salut : ça va");
     ChatLine l;
     assert(irc::display(m, l) && l.name == "Zoé" && l.text == "salut : ça va" && l.color == 0xff0000);

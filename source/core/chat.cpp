@@ -71,6 +71,8 @@ static void parseEmotes(const std::string& tag, const std::string& text, std::ve
 
 bool display(const Message& m, ChatLine& out) {
     out.emotes.clear();
+    out.badges.clear();
+    out.badgeImages.clear();
     if (m.command == "NOTICE" && m.params.size() > 1) { out = {"", m.params.back(), 0, {}}; return true; }
     if (m.command != "PRIVMSG" || m.params.size() < 2) return false;
     out.name = m.tag("display-name");
@@ -78,6 +80,7 @@ bool display(const Message& m, ChatLine& out) {
     out.text = m.params[1];
     if (out.text.compare(0, 8, "\x01" "ACTION ") == 0) out.text = out.text.substr(8, out.text.size() - 9);
     parseEmotes(m.tag("emotes"), out.text, out.emotes);
+    out.badges = m.tag("badges");
     std::string color = m.tag("color");
     out.color = color.size() == 7 ? unsigned(strtoul(color.c_str() + 1, nullptr, 16)) : 0x9146ff;
     if (!out.color) out.color = 0x9146ff;
@@ -180,6 +183,9 @@ void Chat::run() {
             ok = sendAll(c, hello, quit_);
         }
         std::string pending;
+        // Nos propres messages ne reviennent pas : on les affiche avec le nom (majuscules
+        // comprises), la couleur et les badges que Twitch annonce pour nous.
+        ChatLine me{login_, "", 0x9146ff, {}, "", {}};
         while (ok && !quit_) {
             std::vector<std::string> out;
             {
@@ -188,7 +194,9 @@ void Chat::run() {
             }
             for (const std::string& text : out) {
                 if (!sendAll(c, "PRIVMSG #" + channel_ + " :" + text + "\r\n", quit_)) { ok = false; break; }
-                post({login_, text, 0x9146ff, {}});  // Twitch ne renvoie pas nos messages
+                ChatLine own = me;
+                own.text = text;
+                post(own);
             }
             char buf[2048];
             size_t n = 0;
@@ -207,6 +215,13 @@ void Chat::run() {
                 else if (m.command == "ROOMSTATE" && !m.tag("room-id").empty()) {
                     Lock lock(mutex_);
                     room_ = m.tag("room-id");
+                }
+                else if (m.command == "USERSTATE" || m.command == "GLOBALUSERSTATE") {
+                    if (!m.tag("display-name").empty()) me.name = m.tag("display-name");
+                    std::string color = m.tag("color");
+                    if (color.size() == 7) me.color = unsigned(strtoul(color.c_str() + 1, nullptr, 16));
+                    if (!me.color) me.color = 0x9146ff;
+                    me.badges = m.tag("badges");
                 }
                 else if (irc::display(m, line)) post(line);
             }
