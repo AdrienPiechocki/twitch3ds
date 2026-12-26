@@ -9,6 +9,8 @@ export PATH=$DEVKITARM/bin:$PATH
 # FFmpeg 7.1 oublie cet objet quand le décodeur HEVC est absent.
 grep -q "H264_SEI) += aom" "$SRC/libavcodec/Makefile" ||
   echo 'OBJS-$(CONFIG_H264_SEI) += aom_film_grain.o' >> "$SRC/libavcodec/Makefile"
+# Compensation de mouvement réécrite pour ARM11 (environ 10 % de calcul en moins).
+python3 "$(cd "$(dirname "$0")" && pwd)/armv6/apply.py" "$SRC"
 mkdir -p /tmp/ffbuild && cd /tmp/ffbuild
 "$SRC/configure" --prefix="$OUT" --enable-cross-compile --cross-prefix=arm-none-eabi- \
   --arch=arm --cpu=mpcore --target-os=none --enable-pthreads \
