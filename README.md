@@ -76,6 +76,10 @@ ni mot de passe).
 versions écrites pour l'ARM11 (mêmes pixels, environ 10 % d'instructions en moins au
 décodage). `tools/armv6/test_fast.c` les compare à la norme.
 
+Le décodeur est aussi compilé d'après un profil d'exécution (`tools/pgo/profile`),
+à refaire avec `tools/pgo/train.sh <sources ffmpeg>` après un changement de FFmpeg,
+de `tools/armv6/` ou de version de devkitARM.
+
 `make -C tests` vérifie l'analyse des listes et du tchat sur PC ;
 `make -C tests live` essaie la lecture et le tchat contre le vrai Twitch
 (bibliothèques FFmpeg, libcurl et jansson requises).
